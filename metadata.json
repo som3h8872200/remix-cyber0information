@@ -1,0 +1,6 @@
+{
+  "name": "Cyber0information",
+  "description": "منصة متقدمة للأمن السيبراني الهجومي لجمع وتنظيم وتصنيف أدوات، أوامر، وشروحات الاختراق الأخلاقي بالذكاء الاصطناعي مع OpenRouter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
