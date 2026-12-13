@@ -1,73 +1,243 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, beforeAll, afterAll, beforeEach } from 'vitest';
+import {
+  initializeTestEnvironment,
+  RulesTestEnvironment,
+  assertSucceeds,
+  assertFails,
+} from '@firebase/rules-unit-testing';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import fs from 'fs';
 import path from 'path';
 
-/**
- * Phase 0 Rules & Blueprint Verification Suite
- * Validates firestore.rules against the Eight Pillars and verifies Dirty Dozen
- * invariants & Validation Synchronicity with firebase-blueprint.json.
- */
-describe('Firestore Security Rules & Blueprint Invariants', () => {
-  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
-  const blueprintPath = path.resolve(process.cwd(), 'firebase-blueprint.json');
-  const rulesContent = fs.readFileSync(rulesPath, 'utf-8');
-  const blueprint = JSON.parse(fs.readFileSync(blueprintPath, 'utf-8'));
+let testEnv: RulesTestEnvironment;
 
-  it('enforces rules_version 2 and default-deny catch-all at top of match block', () => {
-    expect(rulesContent).toContain("rules_version = '2';");
-    const matchIndex = rulesContent.indexOf('match /databases/{database}/documents');
-    const denyAllIndex = rulesContent.indexOf('match /{document=**}');
-    expect(matchIndex).toBeGreaterThan(-1);
-    expect(denyAllIndex).toBeGreaterThan(matchIndex);
-    expect(rulesContent).toContain('allow read, write: if false;');
+function makeValidEntryPayload(uid: string, entryId: string, overrides: Record<string, unknown> = {}) {
+  return {
+    ownerId: uid,
+    id: entryId,
+    title: 'Nmap Service Enumeration',
+    category: 'recon',
+    phase: 'Reconnaissance',
+    tool: 'nmap',
+    difficulty: 'Beginner',
+    targetOS: 'Linux',
+    description: 'Enumerate open ports and service banners.',
+    commands: [
+      {
+        id: 'cmd-1',
+        command: 'nmap -sV -sC {{TARGET_IP}}',
+        description: 'Run default NSE scripts and version detection',
+      },
+    ],
+    tags: ['nmap', 'recon'],
+    isCustom: true,
+    verified: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+describe('Firestore Security Rules (Real Emulator Tests)', () => {
+  beforeAll(async () => {
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    testEnv = await initializeTestEnvironment({
+      projectId: 'cyber0info-rules-test',
+      firestore: {
+        rules,
+        host: '127.0.0.1',
+        port: 8080,
+      },
+    });
   });
 
-  it('covers every collection defined in firebase-blueprint.json', () => {
-    const paths = Object.keys(blueprint.firestore || {});
-    expect(paths.length).toBe(6);
-
-    expect(rulesContent).toContain('match /users/{userId}/private/account');
-    expect(rulesContent).toContain('match /users/{userId}/workspace/state');
-    expect(rulesContent).toContain('match /users/{userId}/entries/{entryId}');
-    expect(rulesContent).toContain('match /users/{userId}/profiles/{profileId}');
-    expect(rulesContent).toContain('match /users/{userId}/collections/{collectionId}');
-    expect(rulesContent).toContain('match /users/{userId}/playbooks/{playbookId}');
+  afterAll(async () => {
+    await testEnv.cleanup();
   });
 
-  it('enforces Dirty Dozen defenses: verified email, owner list query check, immutable fields, and request.time', () => {
-    // 1 & 2: Auth + email_verified gate
-    expect(rulesContent).toContain('request.auth.token.email_verified == true');
-    // 3 & 8: List queries explicitly check resource.data / existing().ownerId == request.auth.uid (no blanket reads)
-    expect(rulesContent).not.toMatch(/allow\s+(read|list)\s*:\s*if\s+isSignedIn\(\)\s*;/);
-    expect(rulesContent).toContain('existing().ownerId == request.auth.uid');
-    // 4 & 5: Strict keys hasAll + hasOnly
-    expect(rulesContent).toContain('data.keys().hasAll(');
-    expect(rulesContent).toContain('data.keys().hasOnly(');
-    // 6: Path ID hardening regex & length cap
-    expect(rulesContent).toContain("id.matches('^[a-zA-Z0-9_\\\\-]+$')");
-    expect(rulesContent).toContain('id.size() <= 128');
-    // 7 & 8: Temporal integrity & immutability
-    expect(rulesContent).toContain('incoming().createdAt == request.time');
-    expect(rulesContent).toContain('incoming().updatedAt == request.time');
-    expect(rulesContent).toContain('incoming().createdAt == existing().createdAt');
-    expect(rulesContent).toContain('incoming().ownerId == existing().ownerId');
-    // 9: Action-based update with affectedKeys().hasOnly(...) and wrapped by isValid*
-    expect(rulesContent).toContain('incoming().diff(existing()).affectedKeys().hasOnly(');
-    // 10 & 11: PII isolation and email verification
-    expect(rulesContent).toContain('data.email == request.auth.token.email');
+  beforeEach(async () => {
+    await testEnv.clearFirestore();
   });
 
-  it('maintains Validation Synchronicity between firebase-blueprint.json maxLength limits and firestore.rules', () => {
-    const entryProps = blueprint.entities.CyberEntryDoc.properties;
-    expect(rulesContent).toContain(`data.title.size() <= ${entryProps.title.maxLength}`);
-    expect(rulesContent).toContain(`data.tool.size() <= ${entryProps.tool.maxLength}`);
-    expect(rulesContent).toContain(`data.description.size() <= ${entryProps.description.maxLength}`);
-    expect(rulesContent).toContain(`isOptStr(data, 'notes', ${entryProps.notes.maxLength})`);
-    expect(rulesContent).toContain(`isOptStr(data, 'detection', ${entryProps.detection.maxLength})`);
-    expect(rulesContent).toContain(`isOptStr(data, 'mitigation', ${entryProps.mitigation.maxLength})`);
+  it('allows verified owner to create, read, list, and update a valid entry', async () => {
+    const aliceCtx = testEnv.authenticatedContext('alice', {
+      email: 'alice@example.com',
+      email_verified: true,
+    });
+    const db = aliceCtx.firestore();
 
-    const profileProps = blueprint.entities.LabProfileDoc.properties;
-    expect(rulesContent).toContain(`data.name.size() <= ${profileProps.name.maxLength}`);
-    expect(rulesContent).toContain(`data.wordlistPath.size() <= ${profileProps.wordlistPath.maxLength}`);
+    await assertSucceeds(
+      setDoc(doc(db, 'users', 'alice', 'entries', 'e1'), makeValidEntryPayload('alice', 'e1'))
+    );
+    await assertSucceeds(getDoc(doc(db, 'users', 'alice', 'entries', 'e1')));
+    await assertSucceeds(
+      getDocs(query(collection(db, 'users', 'alice', 'entries'), where('ownerId', '==', 'alice')))
+    );
+    await assertSucceeds(
+      updateDoc(doc(db, 'users', 'alice', 'entries', 'e1'), {
+        notes: 'Updated pentest note',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('1. denies unauthenticated read and write', async () => {
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(unauthDb, 'users', 'alice', 'entries', 'e1')));
+    await assertFails(
+      setDoc(doc(unauthDb, 'users', 'alice', 'entries', 'e1'), makeValidEntryPayload('alice', 'e1'))
+    );
+  });
+
+  it('2. denies authenticated user with unverified email', async () => {
+    const unverifiedDb = testEnv
+      .authenticatedContext('bob', { email: 'bob@example.com', email_verified: false })
+      .firestore();
+
+    await assertFails(
+      setDoc(doc(unverifiedDb, 'users', 'bob', 'entries', 'e1'), makeValidEntryPayload('bob', 'e1'))
+    );
+    await assertFails(getDoc(doc(unverifiedDb, 'users', 'bob', 'workspace', 'state')));
+  });
+
+  it('3. denies cross-user read and list on another user namespace', async () => {
+    await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
+      const adminDb = adminCtx.firestore();
+      await setDoc(
+        doc(adminDb, 'users', 'alice', 'entries', 'secret-1'),
+        makeValidEntryPayload('alice', 'secret-1', {
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        })
+      );
+    });
+
+    const bobDb = testEnv
+      .authenticatedContext('bob', { email: 'bob@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(getDoc(doc(bobDb, 'users', 'alice', 'entries', 'secret-1')));
+    await assertFails(
+      getDocs(query(collection(bobDb, 'users', 'alice', 'entries'), where('ownerId', '==', 'alice')))
+    );
+  });
+
+  it('4. denies spoofed ownerId on create', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(
+      setDoc(
+        doc(aliceDb, 'users', 'alice', 'entries', 'spoof-1'),
+        makeValidEntryPayload('bob', 'spoof-1')
+      )
+    );
+  });
+
+  it('5. denies extra shadow fields not in schema', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(
+      setDoc(
+        doc(aliceDb, 'users', 'alice', 'entries', 'extra-1'),
+        makeValidEntryPayload('alice', 'extra-1', { isAdmin: true })
+      )
+    );
+  });
+
+  it('6. denies forged client timestamps instead of request.time', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(
+      setDoc(
+        doc(aliceDb, 'users', 'alice', 'entries', 'forged-ts'),
+        makeValidEntryPayload('alice', 'forged-ts', {
+          createdAt: Timestamp.fromMillis(1700000000000),
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+  });
+
+  it('7. denies mutating immutable createdAt on update', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertSucceeds(
+      setDoc(doc(aliceDb, 'users', 'alice', 'entries', 'immut-1'), makeValidEntryPayload('alice', 'immut-1'))
+    );
+
+    await assertFails(
+      updateDoc(doc(aliceDb, 'users', 'alice', 'entries', 'immut-1'), {
+        notes: 'Valid note',
+        createdAt: Timestamp.fromMillis(1600000000000),
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('8. denies oversized string exceeding blueprint maxLength', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(
+      setDoc(
+        doc(aliceDb, 'users', 'alice', 'entries', 'big-str'),
+        makeValidEntryPayload('alice', 'big-str', {
+          title: 'X'.repeat(301),
+        })
+      )
+    );
+  });
+
+  it('9. denies oversized list exceeding maxItems and invalid non-zero index elements', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(
+      setDoc(
+        doc(aliceDb, 'users', 'alice', 'entries', 'big-tags'),
+        makeValidEntryPayload('alice', 'big-tags', {
+          tags: Array.from({ length: 31 }, (_, i) => `t-${i}`),
+        })
+      )
+    );
+
+    await assertFails(
+      setDoc(
+        doc(aliceDb, 'users', 'alice', 'entries', 'bad-idx-tag'),
+        makeValidEntryPayload('alice', 'bad-idx-tag', {
+          tags: ['ok', 'A'.repeat(501)],
+        })
+      )
+    );
+  });
+
+  it('10. denies reads and writes on undefined paths', async () => {
+    const aliceDb = testEnv
+      .authenticatedContext('alice', { email: 'alice@example.com', email_verified: true })
+      .firestore();
+
+    await assertFails(getDoc(doc(aliceDb, 'admins', 'alice')));
+    await assertFails(setDoc(doc(aliceDb, 'publicEntries', 'p1'), { foo: 'bar' }));
   });
 });

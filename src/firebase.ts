@@ -4,16 +4,20 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
+  deleteUser,
+  reauthenticateWithPopup,
   User,
 } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let dbPromise: Promise<Firestore> | null = null;
+let connectionTested = false;
 
 export enum OperationType {
   CREATE = 'create',
@@ -69,6 +73,8 @@ export function handleFirestoreError(
 
 export async function testConnection(): Promise<void> {
   try {
+    const { doc, getDocFromServer, getFirestore } = await import('./services/firestoreSdk');
+    const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
@@ -77,8 +83,18 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-if (typeof window !== 'undefined' && !import.meta.env.VITEST) {
-  void testConnection();
+export async function getFirestoreDb(): Promise<Firestore> {
+  if (!dbPromise) {
+    dbPromise = import('./services/firestoreSdk').then(({ getFirestore }) => {
+      const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      if (typeof window !== 'undefined' && !import.meta.env.VITEST && !connectionTested) {
+        connectionTested = true;
+        void testConnection();
+      }
+      return db;
+    });
+  }
+  return dbPromise;
 }
 
 export async function signInWithGoogle(): Promise<User> {
@@ -88,4 +104,22 @@ export async function signInWithGoogle(): Promise<User> {
 
 export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
+}
+
+export async function deleteFirebaseUserWithReauth(user: User): Promise<void> {
+  try {
+    await deleteUser(user);
+  } catch (error: unknown) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (code === 'auth/requires-recent-login' || msg.includes('requires-recent-login')) {
+      await reauthenticateWithPopup(user, googleProvider);
+      await deleteUser(user);
+    } else {
+      throw error;
+    }
+  }
 }

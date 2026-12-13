@@ -21,3 +21,8 @@
 10. **Array Exhaustion (Denial of Wallet)**: Writing `tags` with `> 30` items, `commands` with `> 50` items, or `favorites` with `> 500` items.
 11. **PII Spoofing in Private Account**: Creating `/users/{uid_A}/private/account` with an `email` not matching `request.auth.token.email`.
 12. **Catch-All Probe**: Reading or writing any unmodeled root path (e.g., `/admins/me`, `/test/connection`, `/entries/public`).
+
+## 3. CEL List Validation Constraint & Tombstones
+- **CEL Loop Limitation**: Firestore Security Rules (CEL) do not support unbounded `for`/`all()` iteration over arbitrary-length lists. Therefore, `isValidStringList`, `isValidCommandList`, and `isValidPlaybookStepList` validate total list `.size()` bounds plus explicit element-level schema checks across indices `0..4` (`list[0]` through `list[4]`), while client serialization (`src/services/firestoreSync.ts`) clamps and sanitizes 100% of elements at every index before issuing any Firestore write.
+- **Deletion Tombstones**: `/users/{userId}/workspace/state` supports optional `deletedCustomIds` (bounded string list max 500 items) to prevent deleted custom entries from being resurrected during cross-device merges.
+

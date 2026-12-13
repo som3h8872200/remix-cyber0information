@@ -113,13 +113,41 @@ export const PrivacyPage: React.FC = () => {
           </Link>
         </div>
 
-        <div className="space-y-3 text-xs md:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-          <ul className="list-disc ps-5 space-y-2">
-            <li>{t('legal.privacyItem1')}</li>
-            <li>{t('firebase.cloudPrivacyNote')}</li>
-            <li>{t('legal.privacyItem2')}</li>
-            <li>{t('legal.privacyItem3')}</li>
-          </ul>
+        <div className="space-y-4 text-xs md:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+          <div className="p-4 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1.5">
+            <h2 className="font-bold text-slate-900 dark:text-white">{t('legal.privacyDefaultLocalTitle')}</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">{t('legal.privacyDefaultLocalDesc')}</p>
+          </div>
+
+          <div className="p-4 bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-800/60 rounded-lg space-y-1.5">
+            <h2 className="font-bold text-amber-900 dark:text-amber-300">{t('legal.privacyCloudStorageTitle')}</h2>
+            <p className="text-xs text-amber-900/80 dark:text-amber-200/80">{t('legal.privacyCloudStorageDesc')}</p>
+            <p className="text-xs text-amber-900/80 dark:text-amber-200/80 pt-1">{t('firebase.cloudPrivacyNote')}</p>
+          </div>
+
+          <div className="p-4 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1.5">
+            <h2 className="font-bold text-slate-900 dark:text-white">{t('legal.privacyUploadedVsNotTitle')}</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">{t('legal.privacyUploadedDesc')}</p>
+            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 pt-1">
+              {t('legal.privacyNeverUploadedDesc')}
+            </p>
+          </div>
+
+          <div className="p-4 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1.5">
+            <h2 className="font-bold text-slate-900 dark:text-white">{t('legal.privacyOpenRouterTitle')}</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">{t('legal.privacyOpenRouterDesc')}</p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1.5">
+              <h2 className="font-bold text-slate-900 dark:text-white">{t('legal.privacyRetentionTitle')}</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">{t('legal.privacyRetentionDesc')}</p>
+            </div>
+            <div className="p-4 bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1.5">
+              <h2 className="font-bold text-slate-900 dark:text-white">{t('legal.privacyExportDeleteTitle')}</h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">{t('legal.privacyExportDeleteDesc')}</p>
+            </div>
+          </div>
         </div>
       </div>
     </div>

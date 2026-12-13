@@ -107,4 +107,62 @@ describe('firestoreSync payload validation synchronicity', () => {
     expect((pb.steps as Array<{ note?: string }>).length).toBe(100);
     expect((pb.steps as Array<{ note?: string }>)[0].note?.length).toBe(1000);
   });
+
+  it('defaults cloud sync and labProfiles sync to disabled in syncPrefs and skips disabled cloud sync calls', async () => {
+    const {
+      DEFAULT_CLOUD_SYNC_PREFS,
+      loadCloudSyncPrefs,
+      saveCloudSyncPrefs,
+    } = await import('../services/syncPrefs');
+    const { loadCloudWorkspace, upsertCloudProfile } = await import('../services/firestoreSync');
+
+    localStorage.clear();
+    const initial = loadCloudSyncPrefs();
+    expect(initial.enabled).toBe(false);
+    expect(initial.types.labProfiles).toBe(false);
+    expect(initial.types.customEntries).toBe(true);
+
+    // Even if enabled was stored true without consentAcceptedAt, must require explicit consent
+    localStorage.setItem(
+      'cyber0_cloud_sync_prefs_v1',
+      JSON.stringify({ ...DEFAULT_CLOUD_SYNC_PREFS, enabled: true })
+    );
+    expect(loadCloudSyncPrefs().enabled).toBe(false);
+
+    // With sync disabled, loadCloudWorkspace and upsertCloudProfile are strict no-ops
+    const emptyRes = await loadCloudWorkspace('user-1', initial);
+    expect(emptyRes).toEqual({
+      entries: [],
+      profiles: [],
+      collections: [],
+      playbooks: [],
+      workspace: null,
+      entriesCountExceededLimit: false,
+    });
+
+    // With sync enabled but labProfiles false, upsertCloudProfile does not upload
+    const enabledNoLab = {
+      enabled: true,
+      consentAcceptedAt: '2026-12-12T00:00:00.000Z',
+      types: { ...DEFAULT_CLOUD_SYNC_PREFS.types, labProfiles: false },
+    };
+    saveCloudSyncPrefs(enabledNoLab);
+    expect(loadCloudSyncPrefs().enabled).toBe(true);
+    await expect(
+      upsertCloudProfile(
+        'user-1',
+        {
+          id: 'p1',
+          name: 'Local Secret Target',
+          targetIp: '10.10.10.10',
+          targetDomain: 'internal.corp',
+          targetPort: '80',
+          attackerIp: '10.10.14.2',
+          attackerPort: '4444',
+          wordlistPath: '/tmp/w.txt',
+        },
+        enabledNoLab
+      )
+    ).resolves.toBeUndefined();
+  });
 });

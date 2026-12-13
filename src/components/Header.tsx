@@ -28,6 +28,7 @@ interface HeaderProps {
   onOpenCommandPalette: () => void;
   entriesCount: number;
   hasApiKey: boolean;
+  isCloudSyncEnabled: boolean;
   theme: ThemeMode;
   onCycleTheme: () => void;
   onToggleLanguage: () => void;
@@ -39,6 +40,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenCommandPalette,
   entriesCount,
   hasApiKey,
+  isCloudSyncEnabled,
   theme,
   onCycleTheme,
   onToggleLanguage,
@@ -151,21 +153,33 @@ export const Header: React.FC<HeaderProps> = ({
                 });
               }
             }}
-            aria-label={user ? `${t('firebase.syncedBadge')} (${user.email || ''})` : t('firebase.signInGoogle')}
-            title={user ? `${t('firebase.syncedBadge')} (${user.email || ''})` : t('firebase.signInGoogle')}
-            className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+            aria-label={
               user
+                ? isCloudSyncEnabled
+                  ? `${t('firebase.syncedBadge')} (${user.email || ''})`
+                  : `${t('firebase.signedInLocalBadge')} (${user.email || ''})`
+                : t('firebase.signInGoogle')
+            }
+            title={
+              user
+                ? isCloudSyncEnabled
+                  ? `${t('firebase.syncedBadge')} (${user.email || ''})`
+                  : `${t('firebase.signedInLocalBadge')} (${user.email || ''})`
+                : t('firebase.signInGoogle')
+            }
+            className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+              user && isCloudSyncEnabled
                 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80 border-slate-200 dark:border-slate-800'
             }`}
           >
-            {user ? (
+            {user && isCloudSyncEnabled ? (
               <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             ) : (
               <CloudOff className="w-3.5 h-3.5 text-slate-400" />
             )}
             <span className="hidden lg:inline">
-              {user ? (user.displayName?.split(' ')[0] || t('firebase.signInShort')) : t('firebase.signInShort')}
+              {user ? (user.displayName?.split(' ')[0] || t('firebase.signedInShort')) : t('firebase.signInShort')}
             </span>
           </button>
 

@@ -40,10 +40,18 @@ service cloud.firestore {
       return !(key in data) || (data[key] is bool);
     }
 
+    function isValidListString(val) {
+      return val is string && val.size() <= 500;
+    }
+
     function isValidStringList(listVal, maxItems) {
       return listVal is list
         && listVal.size() <= maxItems
-        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 500));
+        && (listVal.size() < 1 || isValidListString(listVal[0]))
+        && (listVal.size() < 2 || isValidListString(listVal[1]))
+        && (listVal.size() < 3 || isValidListString(listVal[2]))
+        && (listVal.size() < 4 || isValidListString(listVal[3]))
+        && (listVal.size() < 5 || isValidListString(listVal[4]));
     }
 
     function isOptStringList(data, key, maxItems) {
@@ -70,13 +78,14 @@ service cloud.firestore {
 
     function isValidWorkspaceState(data, userId) {
       return data.keys().hasAll(['ownerId', 'activeProfileId', 'favorites', 'deletedBuiltinIds', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'activeProfileId', 'favorites', 'deletedBuiltinIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'activeProfileId', 'favorites', 'deletedBuiltinIds', 'deletedCustomIds', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && isValidId(data.activeProfileId)
         && isValidStringList(data.favorites, 500)
         && isValidStringList(data.deletedBuiltinIds, 200)
+        && isOptStringList(data, 'deletedCustomIds', 500)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -95,6 +104,16 @@ service cloud.firestore {
         && cmd.description.size() <= 2000
         && isOptStr(cmd, 'explanation', 4000)
         && isOptStr(cmd, 'flagsExplanation', 4000);
+    }
+
+    function isValidCommandList(cmds) {
+      return cmds is list
+        && cmds.size() <= 50
+        && (cmds.size() < 1 || isValidCommandItem(cmds[0]))
+        && (cmds.size() < 2 || isValidCommandItem(cmds[1]))
+        && (cmds.size() < 3 || isValidCommandItem(cmds[2]))
+        && (cmds.size() < 4 || isValidCommandItem(cmds[3]))
+        && (cmds.size() < 5 || isValidCommandItem(cmds[4]));
     }
 
     function isValidCyberEntry(data, userId, entryId) {
@@ -140,9 +159,7 @@ service cloud.firestore {
         && data.targetOS in ['Linux', 'Windows', 'Cross-Platform', 'Web', 'Network', 'Cloud']
         && data.description is string
         && data.description.size() <= 8000
-        && data.commands is list
-        && data.commands.size() <= 50
-        && (data.commands.size() == 0 || isValidCommandItem(data.commands[0]))
+        && isValidCommandList(data.commands)
         && isOptStringList(data, 'prerequisites', 30)
         && isValidStringList(data.tags, 30)
         && isOptStr(data, 'cveOrRef', 200)
@@ -224,6 +241,16 @@ service cloud.firestore {
         && isOptBool(step, 'completed');
     }
 
+    function isValidPlaybookStepList(steps) {
+      return steps is list
+        && steps.size() <= 100
+        && (steps.size() < 1 || isValidPlaybookStep(steps[0]))
+        && (steps.size() < 2 || isValidPlaybookStep(steps[1]))
+        && (steps.size() < 3 || isValidPlaybookStep(steps[2]))
+        && (steps.size() < 4 || isValidPlaybookStep(steps[3]))
+        && (steps.size() < 5 || isValidPlaybookStep(steps[4]));
+    }
+
     function isValidPlaybook(data, userId, playbookId) {
       return data.keys().hasAll(['ownerId', 'id', 'title', 'steps', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'id', 'title', 'description', 'steps', 'createdAt', 'updatedAt'])
@@ -236,9 +263,7 @@ service cloud.firestore {
         && data.title.size() >= 1
         && data.title.size() <= 200
         && isOptStr(data, 'description', 1000)
-        && data.steps is list
-        && data.steps.size() <= 100
-        && (data.steps.size() == 0 || isValidPlaybookStep(data.steps[0]))
+        && isValidPlaybookStepList(data.steps)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -285,7 +310,10 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['activeProfileId', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['favorites', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['deletedBuiltinIds', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['activeProfileId', 'favorites', 'deletedBuiltinIds', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedCustomIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedBuiltinIds', 'deletedCustomIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeProfileId', 'favorites', 'deletedBuiltinIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeProfileId', 'favorites', 'deletedBuiltinIds', 'deletedCustomIds', 'updatedAt'])
         );
       allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId);
     }

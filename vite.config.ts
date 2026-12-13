@@ -139,6 +139,10 @@ export default function registerDevSW() {}
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
     build: {
+      modulePreload: {
+        resolveDependencies: (_filename, deps) =>
+          deps.filter((dep) => !dep.includes('firestore')),
+      },
       rolldownOptions: {
         output: {
           codeSplitting: {
@@ -154,6 +158,10 @@ export default function registerDevSW() {}
               {
                 name: 'vendor-tools',
                 test: /[\\/]node_modules[\\/](zod|minisearch|lucide-react|motion)[\\/]/,
+              },
+              {
+                name: 'vendor-firebase-transport',
+                test: /[\\/]node_modules[\\/]@firebase[\\/]webchannel-wrapper[\\/]/,
               },
               {
                 name: 'vendor-firebase-firestore',

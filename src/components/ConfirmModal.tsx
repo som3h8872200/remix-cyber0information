@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -10,6 +10,7 @@ export interface ConfirmDialogState {
   confirmLabel?: string;
   cancelLabel?: string;
   isDestructive?: boolean;
+  requireTypedText?: string;
   onConfirm: () => void;
   onCancel?: () => void;
 }
@@ -24,18 +25,25 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ state, onClose }) =>
   const dir = i18n.language === 'en' ? 'ltr' : 'rtl';
   const modalRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [typedConfirm, setTypedConfirm] = useState('');
 
   useEffect(() => {
     if (state?.isOpen) {
+      setTypedConfirm('');
       previousFocusRef.current = document.activeElement as HTMLElement | null;
       setTimeout(() => {
-        const btn = modalRef.current?.querySelector<HTMLButtonElement>('button[data-autofocus]');
-        btn?.focus();
+        if (state.requireTypedText) {
+          const input = modalRef.current?.querySelector<HTMLInputElement>('input[data-confirm-input]');
+          input?.focus();
+        } else {
+          const btn = modalRef.current?.querySelector<HTMLButtonElement>('button[data-autofocus]');
+          btn?.focus();
+        }
       }, 50);
     } else if (previousFocusRef.current) {
       previousFocusRef.current.focus();
     }
-  }, [state?.isOpen]);
+  }, [state?.isOpen, state?.requireTypedText, state?.title]);
 
   useEffect(() => {
     if (!state?.isOpen) return;
@@ -50,7 +58,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ state, onClose }) =>
 
       if (e.key === 'Tab' && modalRef.current) {
         const focusableElements = modalRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+          'button:not(:disabled), [href], input:not(:disabled), select, textarea, [tabindex]:not([tabindex="-1"])'
         );
         const first = focusableElements[0];
         const last = focusableElements[focusableElements.length - 1];
@@ -71,9 +79,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ state, onClose }) =>
 
   if (!state || !state.isOpen) return null;
 
+  const isConfirmLocked =
+    Boolean(state.requireTypedText) && typedConfirm.trim() !== state.requireTypedText;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           state.onCancel?.();
@@ -127,6 +138,23 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ state, onClose }) =>
           </div>
         )}
 
+        {state.requireTypedText && (
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-red-700 dark:text-red-300">
+              {t('firebase.typeWordToConfirm', { word: state.requireTypedText })}
+            </label>
+            <input
+              type="text"
+              data-confirm-input
+              value={typedConfirm}
+              onChange={(e) => setTypedConfirm(e.target.value)}
+              placeholder={state.requireTypedText}
+              dir="ltr"
+              className="w-full bg-white dark:bg-slate-950 border border-red-300 dark:border-red-800 rounded-lg px-3 py-2 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-red-500"
+            />
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
           <button
             type="button"
@@ -141,11 +169,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ state, onClose }) =>
           <button
             type="button"
             data-autofocus
+            disabled={isConfirmLocked}
             onClick={() => {
+              if (isConfirmLocked) return;
               state.onConfirm();
               onClose();
             }}
-            className={`px-4 py-2 text-xs font-bold rounded-lg transition-colors shadow-sm ${
+            className={`px-4 py-2 text-xs font-bold rounded-lg transition-colors shadow-sm disabled:opacity-40 disabled:cursor-not-allowed ${
               state.isDestructive
                 ? 'bg-red-500 hover:bg-red-400 text-white'
                 : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'

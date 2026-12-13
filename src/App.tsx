@@ -67,6 +67,11 @@ import { useTheme } from './hooks/useTheme';
 import { setAppLanguage } from './i18n';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import {
+  CloudSyncPreferences,
+  loadCloudSyncPrefs,
+  saveCloudSyncPrefs,
+} from './services/syncPrefs';
+import {
   ensurePrivateAccountDoc,
   loadCloudWorkspace,
   subscribeToCloudEntries,
@@ -79,8 +84,22 @@ import {
   upsertCloudPlaybook,
   deleteCloudPlaybook,
   saveCloudWorkspaceState,
+  downloadUserCloudDataJson,
+  deleteAllUserCloudData,
+  deleteUserAccountAndCloudData,
 } from './services/firestoreSync';
+import {
+  EntryConflict,
+  loadSyncMetadata,
+  saveSyncMetadata,
+  mergeCustomEntries,
+  mergeDeletedIds,
+} from './utils/syncMerge';
+import type { ConflictResolutionChoice } from './components/SyncConflictModal';
 
+const SyncConflictModal = lazy(() =>
+  import('./components/SyncConflictModal').then((m) => ({ default: m.SyncConflictModal }))
+);
 const EntryDetailModal = lazy(() =>
   import('./components/EntryDetailModal').then((m) => ({ default: m.EntryDetailModal }))
 );
@@ -185,11 +204,30 @@ export default function App() {
   const [favorites, setFavorites] = useState<string[]>(() => loadFavorites());
   const [collections, setCollections] = useState<UserCollection[]>(() => loadCollections());
   const [playbooks, setPlaybooks] = useState<Playbook[]>(() => loadPlaybooks());
+  const [syncPrefs, setSyncPrefs] = useState<CloudSyncPreferences>(() => loadCloudSyncPrefs());
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [isCloudActionLoading, setIsCloudActionLoading] = useState(false);
+  const [cloudEntriesWarningCount, setCloudEntriesWarningCount] = useState<number | null>(null);
+  const [syncConflicts, setSyncConflicts] = useState<EntryConflict[]>([]);
 
+  const initialSyncMeta = useMemo(() => loadSyncMetadata(), []);
   const cloudEntryIdsRef = useRef<Set<string>>(new Set());
   const syncedUidRef = useRef<string | null>(null);
-  const deletedBuiltinIdsRef = useRef<string[]>([]);
+  const deletedBuiltinIdsRef = useRef<string[]>(initialSyncMeta.deletedBuiltinIds);
+  const deletedCustomIdsRef = useRef<string[]>(initialSyncMeta.deletedCustomIds);
+
+  const persistSyncMeta = useCallback(
+    (uidToStamp?: string) => {
+      const current = loadSyncMetadata();
+      if (uidToStamp) {
+        current.lastSyncedAtByUid[uidToStamp] = new Date().toISOString();
+      }
+      current.deletedCustomIds = deletedCustomIdsRef.current;
+      current.deletedBuiltinIds = deletedBuiltinIdsRef.current;
+      saveSyncMetadata(current);
+    },
+    []
+  );
 
   // Derive active target variables from active lab profile
   const activeProfile = useMemo(
@@ -299,6 +337,10 @@ export default function App() {
     savePlaybooks(playbooks);
   }, [playbooks]);
 
+  useEffect(() => {
+    saveCloudSyncPrefs(syncPrefs);
+  }, [syncPrefs]);
+
   // Toast Helpers
   const addToast = useCallback(
     (
@@ -346,87 +388,159 @@ export default function App() {
   );
 
   const syncWorkspaceWithCloud = useCallback(
-    async (showSuccessToast = false) => {
-      if (!authReady || !user || !user.emailVerified) return;
+    async (showSuccessToast = false, overridePrefs?: CloudSyncPreferences) => {
+      const effectivePrefs = overridePrefs || syncPrefs;
+      if (!authReady || !user || !user.emailVerified || !effectivePrefs.enabled) {
+        if (showSuccessToast && !effectivePrefs.enabled) {
+          addToast(t('firebase.syncDisabledToast'), 'info');
+        }
+        return;
+      }
       setIsCloudSyncing(true);
       try {
-        await ensurePrivateAccountDoc(user);
-        const cloud = await loadCloudWorkspace(user.uid);
-        const cloudEntryMap = new Map(cloud.entries.map((e) => [e.id, e]));
-        cloudEntryIdsRef.current = new Set(cloud.entries.map((e) => e.id));
+        await ensurePrivateAccountDoc(user, effectivePrefs);
+        const cloud = await loadCloudWorkspace(user.uid, effectivePrefs);
+        const syncMeta = loadSyncMetadata();
+        const lastSyncedAt = syncMeta.lastSyncedAtByUid[user.uid] || null;
 
-        const deletedBuiltinIds = cloud.workspace?.deletedBuiltinIds || [];
+        const deletedBuiltinIds = mergeDeletedIds(
+          deletedBuiltinIdsRef.current,
+          cloud.workspace?.deletedBuiltinIds || [],
+          200
+        );
         deletedBuiltinIdsRef.current = deletedBuiltinIds;
-        const deletedSet = new Set(deletedBuiltinIds);
+        const deletedBuiltinSet = new Set(deletedBuiltinIds);
 
-        // Merge local custom entries not yet in cloud
-        const localCustomEntries = entries.filter((e) => e.isCustom && !cloudEntryMap.has(e.id));
-        for (const customItem of localCustomEntries.slice(0, 50)) {
-          await upsertCloudEntry(user.uid, customItem, false);
-          cloudEntryIdsRef.current.add(customItem.id);
-        }
+        const mergedDeletedCustomIds = mergeDeletedIds(
+          deletedCustomIdsRef.current,
+          cloud.workspace?.deletedCustomIds || [],
+          500
+        );
+        deletedCustomIdsRef.current = mergedDeletedCustomIds;
 
-        // Merge entries state
-        setEntries((prev) => {
-          const allCloudPlusLocalCustom = [...cloud.entries, ...localCustomEntries];
-          const customIds = new Set(allCloudPlusLocalCustom.map((e) => e.id));
-          const builtins = prev.filter(
-            (e) => !e.isCustom && !customIds.has(e.id) && !deletedSet.has(e.id)
+        if (effectivePrefs.types.customEntries) {
+          const mergeRes = mergeCustomEntries({
+            localEntries: entries,
+            cloudEntries: cloud.entries,
+            deletedCustomIds: mergedDeletedCustomIds,
+            lastSyncedAt,
+          });
+
+          // Remove any tombstoned custom entries lingering in cloud
+          for (const idToDelete of mergeRes.cloudIdsToDelete) {
+            await deleteCloudEntry(user.uid, idToDelete, effectivePrefs);
+          }
+
+          // Upload local-only or newer-local entries
+          for (const itemToUpload of mergeRes.toUploadToCloud) {
+            const knownExists = cloud.entries.some((ce) => ce.id === itemToUpload.id);
+            await upsertCloudEntry(user.uid, itemToUpload, knownExists, effectivePrefs);
+          }
+
+          cloudEntryIdsRef.current = new Set(
+            mergeRes.mergedCustomEntries.map((e) => e.id)
           );
-          return [...allCloudPlusLocalCustom, ...builtins];
-        });
 
-        // Merge favorites & activeProfileId
-        const mergedFavorites = Array.from(
-          new Set([...(cloud.workspace?.favorites || []), ...favorites])
-        ).slice(0, 500);
-        setFavorites(mergedFavorites);
+          if (mergeRes.conflicts.length > 0) {
+            setSyncConflicts(mergeRes.conflicts);
+          }
 
-        const nextActiveProfileId = cloud.workspace?.activeProfileId || activeProfileId;
-        if (cloud.workspace?.activeProfileId) {
-          setActiveProfileId(cloud.workspace.activeProfileId);
-        }
+          if (cloud.entriesCountExceededLimit || mergeRes.mergedCustomEntries.length > 2000) {
+            const totalCount = mergeRes.mergedCustomEntries.length;
+            setCloudEntriesWarningCount(totalCount);
+            addToast(t('firebase.tooManyEntriesTitle', { count: totalCount }), 'info');
+          } else {
+            setCloudEntriesWarningCount(null);
+          }
 
-        if (
-          !cloud.workspace ||
-          mergedFavorites.length !== (cloud.workspace.favorites || []).length
-        ) {
-          await saveCloudWorkspaceState(user.uid, {
-            activeProfileId: nextActiveProfileId,
-            favorites: mergedFavorites,
-            deletedBuiltinIds,
+          setEntries((prev) => {
+            const customIds = new Set(mergeRes.mergedCustomEntries.map((e) => e.id));
+            const deletedCustomSet = new Set(mergedDeletedCustomIds);
+            const builtins = prev.filter(
+              (e) =>
+                !e.isCustom &&
+                !customIds.has(e.id) &&
+                !deletedBuiltinSet.has(e.id) &&
+                !deletedCustomSet.has(e.id)
+            );
+            return [...mergeRes.mergedCustomEntries, ...builtins];
           });
         }
 
-        // Merge Lab Profiles
-        const cloudProfileMap = new Map(cloud.profiles.map((p) => [p.id, p]));
-        const localOnlyProfiles = labProfiles.filter((p) => !cloudProfileMap.has(p.id));
-        for (const p of localOnlyProfiles.slice(0, 20)) {
-          await upsertCloudProfile(user.uid, p);
+        // Merge favorites & activeProfileId only when enabled
+        const mergedFavorites = effectivePrefs.types.favorites
+          ? Array.from(new Set([...(cloud.workspace?.favorites || []), ...favorites])).slice(0, 500)
+          : favorites;
+        if (effectivePrefs.types.favorites) {
+          setFavorites(mergedFavorites);
         }
-        if (cloud.profiles.length > 0 || localOnlyProfiles.length > 0) {
-          setLabProfiles([...cloud.profiles, ...localOnlyProfiles]);
+
+        const nextActiveProfileId =
+          effectivePrefs.types.labProfiles && cloud.workspace?.activeProfileId
+            ? cloud.workspace.activeProfileId
+            : activeProfileId;
+        if (effectivePrefs.types.labProfiles && cloud.workspace?.activeProfileId) {
+          setActiveProfileId(cloud.workspace.activeProfileId);
+        }
+
+        const cloudDeletedCustomCount = cloud.workspace?.deletedCustomIds?.length || 0;
+        const cloudDeletedBuiltinCount = cloud.workspace?.deletedBuiltinIds?.length || 0;
+        if (
+          !cloud.workspace ||
+          (effectivePrefs.types.favorites &&
+            mergedFavorites.length !== (cloud.workspace.favorites || []).length) ||
+          mergedDeletedCustomIds.length !== cloudDeletedCustomCount ||
+          deletedBuiltinIds.length !== cloudDeletedBuiltinCount
+        ) {
+          await saveCloudWorkspaceState(
+            user.uid,
+            {
+              activeProfileId: nextActiveProfileId,
+              favorites: mergedFavorites,
+              deletedBuiltinIds,
+              deletedCustomIds: mergedDeletedCustomIds,
+            },
+            effectivePrefs
+          );
+        }
+
+        // Merge Lab Profiles only when explicitly enabled
+        if (effectivePrefs.types.labProfiles) {
+          const cloudProfileMap = new Map(cloud.profiles.map((p) => [p.id, p]));
+          const localOnlyProfiles = labProfiles.filter((p) => !cloudProfileMap.has(p.id));
+          for (const p of localOnlyProfiles) {
+            await upsertCloudProfile(user.uid, p, effectivePrefs);
+          }
+          if (cloud.profiles.length > 0 || localOnlyProfiles.length > 0) {
+            setLabProfiles([...cloud.profiles, ...localOnlyProfiles]);
+          }
         }
 
         // Merge Collections
-        const cloudColMap = new Map(cloud.collections.map((c) => [c.id, c]));
-        const localOnlyCols = collections.filter((c) => !cloudColMap.has(c.id));
-        for (const c of localOnlyCols.slice(0, 50)) {
-          await upsertCloudCollection(user.uid, c);
-        }
-        if (cloud.collections.length > 0 || localOnlyCols.length > 0) {
-          setCollections([...cloud.collections, ...localOnlyCols]);
+        if (effectivePrefs.types.collections) {
+          const cloudColMap = new Map(cloud.collections.map((c) => [c.id, c]));
+          const localOnlyCols = collections.filter((c) => !cloudColMap.has(c.id));
+          for (const c of localOnlyCols) {
+            await upsertCloudCollection(user.uid, c, effectivePrefs);
+          }
+          if (cloud.collections.length > 0 || localOnlyCols.length > 0) {
+            setCollections([...cloud.collections, ...localOnlyCols]);
+          }
         }
 
         // Merge Playbooks
-        const cloudPbMap = new Map(cloud.playbooks.map((p) => [p.id, p]));
-        const localOnlyPbs = playbooks.filter((p) => !cloudPbMap.has(p.id));
-        for (const p of localOnlyPbs.slice(0, 50)) {
-          await upsertCloudPlaybook(user.uid, p);
+        if (effectivePrefs.types.playbooks) {
+          const cloudPbMap = new Map(cloud.playbooks.map((p) => [p.id, p]));
+          const localOnlyPbs = playbooks.filter((p) => !cloudPbMap.has(p.id));
+          for (const p of localOnlyPbs) {
+            await upsertCloudPlaybook(user.uid, p, effectivePrefs);
+          }
+          if (cloud.playbooks.length > 0 || localOnlyPbs.length > 0) {
+            setPlaybooks([...cloud.playbooks, ...localOnlyPbs]);
+          }
         }
-        if (cloud.playbooks.length > 0 || localOnlyPbs.length > 0) {
-          setPlaybooks([...cloud.playbooks, ...localOnlyPbs]);
-        }
+
+        persistSyncMeta(user.uid);
 
         if (showSuccessToast) {
           addToast(t('firebase.syncSuccess'), 'success');
@@ -443,6 +557,7 @@ export default function App() {
     [
       authReady,
       user,
+      syncPrefs,
       entries,
       favorites,
       activeProfileId,
@@ -454,10 +569,98 @@ export default function App() {
     ]
   );
 
-  // Initial one-time cloud hydration per sign-in
+  const handleExportMyCloudData = useCallback(async () => {
+    if (!user || !user.emailVerified) return;
+    setIsCloudActionLoading(true);
+    try {
+      await downloadUserCloudDataJson(user.uid);
+      addToast(t('firebase.exportCloudSuccess'), 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('Quota exceeded') || msg.includes('resource-exhausted')) {
+        addToast(t('firebase.quotaError'), 'error');
+      } else {
+        addToast(t('toast.fileReadError'), 'error');
+      }
+    } finally {
+      setIsCloudActionLoading(false);
+    }
+  }, [user, addToast, t]);
+
+  const handleRequestDeleteCloudData = useCallback(() => {
+    if (!user || !user.emailVerified) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: t('firebase.deleteCloudDataTitle'),
+      message: t('firebase.deleteCloudDataMsg'),
+      detail: t('firebase.deleteCloudDataDetail'),
+      confirmLabel: t('firebase.deleteCloudDataBtn'),
+      isDestructive: true,
+      requireTypedText: 'DELETE',
+      onConfirm: () => {
+        setIsCloudActionLoading(true);
+        void deleteAllUserCloudData(user.uid)
+          .then(({ deletedCount }) => {
+            cloudEntryIdsRef.current.clear();
+            syncedUidRef.current = null;
+            const meta = loadSyncMetadata();
+            delete meta.lastSyncedAtByUid[user.uid];
+            saveSyncMetadata(meta);
+            setSyncPrefs((prev) => ({ ...prev, enabled: false }));
+            addToast(t('firebase.deleteCloudDataSuccess', { count: deletedCount }), 'success');
+          })
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes('Quota exceeded') || msg.includes('resource-exhausted')) {
+              addToast(t('firebase.quotaError'), 'error');
+            } else {
+              addToast(t('firebase.deleteAccountError'), 'error');
+            }
+          })
+          .finally(() => {
+            setIsCloudActionLoading(false);
+          });
+      },
+    });
+  }, [user, addToast, t]);
+
+  const handleRequestDeleteAccount = useCallback(() => {
+    if (!user) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: t('firebase.deleteAccountTitle'),
+      message: t('firebase.deleteAccountMsg'),
+      detail: t('firebase.deleteAccountDetail'),
+      confirmLabel: t('firebase.deleteAccountBtn'),
+      isDestructive: true,
+      requireTypedText: 'DELETE',
+      onConfirm: () => {
+        setIsCloudActionLoading(true);
+        void deleteUserAccountAndCloudData(user)
+          .then(() => {
+            cloudEntryIdsRef.current.clear();
+            syncedUidRef.current = null;
+            const meta = loadSyncMetadata();
+            delete meta.lastSyncedAtByUid[user.uid];
+            saveSyncMetadata(meta);
+            setSyncPrefs((prev) => ({ ...prev, enabled: false }));
+            setIsSettingsOpen(false);
+            addToast(t('firebase.deleteAccountSuccess'), 'success');
+          })
+          .catch(() => {
+            addToast(t('firebase.deleteAccountError'), 'error');
+          })
+          .finally(() => {
+            setIsCloudActionLoading(false);
+          });
+      },
+    });
+  }, [user, addToast, t]);
+
+  // Initial one-time cloud hydration per sign-in ONLY when cloud sync is explicitly enabled
   useEffect(() => {
     if (!authReady) return;
-    if (!user || !user.emailVerified) {
+    if (!user || !user.emailVerified || !syncPrefs.enabled) {
       syncedUidRef.current = null;
       cloudEntryIdsRef.current.clear();
       return;
@@ -466,25 +669,64 @@ export default function App() {
       syncedUidRef.current = user.uid;
       void syncWorkspaceWithCloud(false);
     }
-  }, [authReady, user, syncWorkspaceWithCloud]);
+  }, [authReady, user, syncPrefs.enabled, syncWorkspaceWithCloud]);
 
-  // Live Firestore entries subscription (gated on authReady + verified user, bounded, cleaned up)
+  // Live Firestore entries subscription (gated on authReady + verified user + opt-in customEntries sync)
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) return;
-    const unsubscribe = subscribeToCloudEntries(user.uid, (cloudCustomEntries) => {
-      cloudEntryIdsRef.current = new Set(cloudCustomEntries.map((e) => e.id));
-      setEntries((prev) => {
-        const cloudMap = new Map(cloudCustomEntries.map((e) => [e.id, e]));
-        const deletedSet = new Set(deletedBuiltinIdsRef.current);
-        const localOnlyCustom = prev.filter((e) => e.isCustom && !cloudMap.has(e.id));
-        const builtins = prev.filter(
-          (e) => !e.isCustom && !cloudMap.has(e.id) && !deletedSet.has(e.id)
-        );
-        return [...cloudCustomEntries, ...localOnlyCustom, ...builtins];
-      });
-    });
+    if (!authReady || !user || !user.emailVerified || !syncPrefs.enabled || !syncPrefs.types.customEntries) {
+      return;
+    }
+    const unsubscribe = subscribeToCloudEntries(
+      user.uid,
+      (cloudCustomEntries, exceededLimit) => {
+        const nextCloudIds = new Set(cloudCustomEntries.map((e) => e.id));
+        const removedFromCloudIds: string[] = [];
+        cloudEntryIdsRef.current.forEach((prevId) => {
+          if (!nextCloudIds.has(prevId)) {
+            removedFromCloudIds.push(prevId);
+          }
+        });
+        if (removedFromCloudIds.length > 0) {
+          deletedCustomIdsRef.current = mergeDeletedIds(
+            deletedCustomIdsRef.current,
+            removedFromCloudIds,
+            500
+          );
+          persistSyncMeta();
+        }
+        cloudEntryIdsRef.current = nextCloudIds;
+
+        if (exceededLimit) {
+          setCloudEntriesWarningCount(cloudCustomEntries.length);
+        }
+
+        const lastSyncedAt = loadSyncMetadata().lastSyncedAtByUid[user.uid] || null;
+        setEntries((prev) => {
+          const mergeRes = mergeCustomEntries({
+            localEntries: prev,
+            cloudEntries: cloudCustomEntries,
+            deletedCustomIds: deletedCustomIdsRef.current,
+            lastSyncedAt,
+          });
+          if (mergeRes.conflicts.length > 0) {
+            setSyncConflicts((existingConflicts) => {
+              const seen = new Set(existingConflicts.map((c) => c.id));
+              const added = mergeRes.conflicts.filter((c) => !seen.has(c.id));
+              return added.length > 0 ? [...existingConflicts, ...added] : existingConflicts;
+            });
+          }
+          const customIds = new Set(mergeRes.mergedCustomEntries.map((e) => e.id));
+          const deletedBuiltinSet = new Set(deletedBuiltinIdsRef.current);
+          const builtins = prev.filter(
+            (e) => !e.isCustom && !customIds.has(e.id) && !deletedBuiltinSet.has(e.id)
+          );
+          return [...mergeRes.mergedCustomEntries, ...builtins];
+        });
+      },
+      syncPrefs
+    );
     return unsubscribe;
-  }, [authReady, user]);
+  }, [authReady, user, syncPrefs]);
 
   const handleUpdateTargetVars = useCallback(
     (nextVars: TargetVariables) => {
@@ -499,12 +741,12 @@ export default function App() {
           return p;
         })
       );
-      if (user && user.emailVerified && updatedProfile) {
+      if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.labProfiles && updatedProfile) {
         const profileToSync = updatedProfile;
-        void runCloudOp(() => upsertCloudProfile(user.uid, profileToSync));
+        void runCloudOp(() => upsertCloudProfile(user.uid, profileToSync, syncPrefs));
       }
     },
-    [activeProfile, activeProfileId, user, runCloudOp]
+    [activeProfile, activeProfileId, user, syncPrefs, runCloudOp]
   );
 
   // Global keyboard shortcuts: Ctrl+K / Cmd+K (Command Palette) & '/' (Search focus)
@@ -621,11 +863,14 @@ export default function App() {
 
   // CRUD Handlers
   const handleSaveEntry = (newEntry: CyberEntry) => {
+    deletedCustomIdsRef.current = deletedCustomIdsRef.current.filter((id) => id !== newEntry.id);
+    persistSyncMeta();
     setEntries((prev) => [newEntry, ...prev]);
-    if (user && user.emailVerified) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
       void runCloudOp(async () => {
-        await upsertCloudEntry(user.uid, newEntry, false);
+        await upsertCloudEntry(user.uid, newEntry, false, syncPrefs);
         cloudEntryIdsRef.current.add(newEntry.id);
+        persistSyncMeta(user.uid);
       });
     }
     addToast(t('toast.entrySaved', { title: newEntry.title }));
@@ -633,23 +878,28 @@ export default function App() {
   };
 
   const handleUpdateEntry = (updated: CyberEntry) => {
-    setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
-    if (user && user.emailVerified) {
-      const knownExists = cloudEntryIdsRef.current.has(updated.id);
+    const withFreshTs: CyberEntry = { ...updated, updatedAt: new Date().toISOString() };
+    setEntries((prev) => prev.map((e) => (e.id === withFreshTs.id ? withFreshTs : e)));
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
+      const knownExists = cloudEntryIdsRef.current.has(withFreshTs.id);
       void runCloudOp(async () => {
-        await upsertCloudEntry(user.uid, updated, knownExists);
-        cloudEntryIdsRef.current.add(updated.id);
+        await upsertCloudEntry(user.uid, withFreshTs, knownExists, syncPrefs);
+        cloudEntryIdsRef.current.add(withFreshTs.id);
+        persistSyncMeta(user.uid);
       });
     }
     addToast(t('toast.entryUpdated'));
   };
 
   const handleCloneEntry = (cloned: CyberEntry) => {
+    deletedCustomIdsRef.current = deletedCustomIdsRef.current.filter((id) => id !== cloned.id);
+    persistSyncMeta();
     setEntries((prev) => [cloned, ...prev]);
-    if (user && user.emailVerified) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
       void runCloudOp(async () => {
-        await upsertCloudEntry(user.uid, cloned, false);
+        await upsertCloudEntry(user.uid, cloned, false, syncPrefs);
         cloudEntryIdsRef.current.add(cloned.id);
+        persistSyncMeta(user.uid);
       });
     }
     addToast(t('toast.entryCloned', { title: cloned.title }));
@@ -674,22 +924,45 @@ export default function App() {
           navigate(returnPathRef.current || '/');
         }
 
-        if (user && user.emailVerified) {
-          if (cloudEntryIdsRef.current.has(id) || entryToDelete.isCustom) {
+        const isCustomTarget = cloudEntryIdsRef.current.has(id) || Boolean(entryToDelete.isCustom);
+        if (isCustomTarget) {
+          deletedCustomIdsRef.current = mergeDeletedIds(deletedCustomIdsRef.current, [id], 500);
+        } else {
+          deletedBuiltinIdsRef.current = mergeDeletedIds(deletedBuiltinIdsRef.current, [id], 200);
+        }
+        persistSyncMeta();
+
+        if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
+          if (isCustomTarget) {
             void runCloudOp(async () => {
-              await deleteCloudEntry(user.uid, id);
+              await deleteCloudEntry(user.uid, id, syncPrefs);
               cloudEntryIdsRef.current.delete(id);
+              await saveCloudWorkspaceState(
+                user.uid,
+                {
+                  activeProfileId,
+                  favorites,
+                  deletedBuiltinIds: deletedBuiltinIdsRef.current,
+                  deletedCustomIds: deletedCustomIdsRef.current,
+                },
+                syncPrefs
+              );
+              persistSyncMeta(user.uid);
             });
           } else {
-            const nextDeleted = Array.from(new Set([...deletedBuiltinIdsRef.current, id])).slice(0, 200);
-            deletedBuiltinIdsRef.current = nextDeleted;
-            void runCloudOp(() =>
-              saveCloudWorkspaceState(user.uid, {
-                activeProfileId,
-                favorites,
-                deletedBuiltinIds: nextDeleted,
-              })
-            );
+            void runCloudOp(async () => {
+              await saveCloudWorkspaceState(
+                user.uid,
+                {
+                  activeProfileId,
+                  favorites,
+                  deletedBuiltinIds: deletedBuiltinIdsRef.current,
+                  deletedCustomIds: deletedCustomIdsRef.current,
+                },
+                syncPrefs
+              );
+              persistSyncMeta(user.uid);
+            });
           }
         }
 
@@ -701,22 +974,48 @@ export default function App() {
             const restored = undoStackRef.current.restoreByToken(undoToken);
             if (restored) {
               setEntries((prev) => [restored, ...prev]);
-              if (user && user.emailVerified) {
+              if (restored.isCustom) {
+                deletedCustomIdsRef.current = deletedCustomIdsRef.current.filter(
+                  (dId) => dId !== restored.id
+                );
+              } else {
+                deletedBuiltinIdsRef.current = deletedBuiltinIdsRef.current.filter(
+                  (dId) => dId !== restored.id
+                );
+              }
+              persistSyncMeta();
+
+              if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
                 if (restored.isCustom) {
                   void runCloudOp(async () => {
-                    await upsertCloudEntry(user.uid, restored, false);
+                    await upsertCloudEntry(user.uid, restored, false, syncPrefs);
                     cloudEntryIdsRef.current.add(restored.id);
+                    await saveCloudWorkspaceState(
+                      user.uid,
+                      {
+                        activeProfileId,
+                        favorites,
+                        deletedBuiltinIds: deletedBuiltinIdsRef.current,
+                        deletedCustomIds: deletedCustomIdsRef.current,
+                      },
+                      syncPrefs
+                    );
+                    persistSyncMeta(user.uid);
                   });
                 } else {
-                  const nextDeleted = deletedBuiltinIdsRef.current.filter((dId) => dId !== restored.id);
-                  deletedBuiltinIdsRef.current = nextDeleted;
-                  void runCloudOp(() =>
-                    saveCloudWorkspaceState(user.uid, {
-                      activeProfileId,
-                      favorites,
-                      deletedBuiltinIds: nextDeleted,
-                    })
-                  );
+                  void runCloudOp(async () => {
+                    await saveCloudWorkspaceState(
+                      user.uid,
+                      {
+                        activeProfileId,
+                        favorites,
+                        deletedBuiltinIds: deletedBuiltinIdsRef.current,
+                        deletedCustomIds: deletedCustomIdsRef.current,
+                      },
+                      syncPrefs
+                    );
+                    persistSyncMeta(user.uid);
+                  });
                 }
               }
               addToast(t('toast.entryRestored', { title: restored.title }), 'success');
@@ -726,6 +1025,56 @@ export default function App() {
       },
     });
   };
+
+  const handleResolveSyncConflict = useCallback(
+    async (entryId: string, choice: ConflictResolutionChoice) => {
+      const conflict = syncConflicts.find((c) => c.id === entryId);
+      if (!conflict) return;
+
+      const nowIso = new Date().toISOString();
+
+      if (choice === 'keep-local') {
+        const winningLocal: CyberEntry = { ...conflict.localEntry, updatedAt: nowIso };
+        setEntries((prev) => prev.map((e) => (e.id === entryId ? winningLocal : e)));
+        if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
+          await runCloudOp(async () => {
+            await upsertCloudEntry(user.uid, winningLocal, true, syncPrefs);
+            cloudEntryIdsRef.current.add(winningLocal.id);
+            persistSyncMeta(user.uid);
+          });
+        }
+      } else if (choice === 'keep-cloud') {
+        setEntries((prev) => prev.map((e) => (e.id === entryId ? conflict.cloudEntry : e)));
+        if (user && user.emailVerified) {
+          persistSyncMeta(user.uid);
+        }
+      } else if (choice === 'save-both') {
+        const clonedLocal: CyberEntry = {
+          ...conflict.localEntry,
+          id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: `${conflict.localEntry.title} (Local Copy)`,
+          isCustom: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setEntries((prev) => [
+          clonedLocal,
+          ...prev.map((e) => (e.id === entryId ? conflict.cloudEntry : e)),
+        ]);
+        if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
+          await runCloudOp(async () => {
+            await upsertCloudEntry(user.uid, clonedLocal, false, syncPrefs);
+            cloudEntryIdsRef.current.add(clonedLocal.id);
+            persistSyncMeta(user.uid);
+          });
+        }
+      }
+
+      setSyncConflicts((prev) => prev.filter((c) => c.id !== entryId));
+      addToast(t('firebase.conflictResolvedToast'), 'success');
+    },
+    [syncConflicts, user, syncPrefs, runCloudOp, persistSyncMeta, addToast, t]
+  );
 
   const handleRequestResetDefaults = () => {
     setConfirmDialog({
@@ -739,13 +1088,17 @@ export default function App() {
         const { updatedEntries, customPreservedCount } = restoreDefaultsPreservingCustom(entries);
         setEntries(updatedEntries);
         deletedBuiltinIdsRef.current = [];
-        if (user && user.emailVerified) {
+        if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
           void runCloudOp(() =>
-            saveCloudWorkspaceState(user.uid, {
-              activeProfileId,
-              favorites,
-              deletedBuiltinIds: [],
-            })
+            saveCloudWorkspaceState(
+              user.uid,
+              {
+                activeProfileId,
+                favorites,
+                deletedBuiltinIds: [],
+              },
+              syncPrefs
+            )
           );
         }
         setIsSettingsOpen(false);
@@ -759,11 +1112,11 @@ export default function App() {
     if (res.success && res.entries) {
       setEntries(res.entries);
       setQuarantineCount(loadQuarantineRecords().length);
-      if (user && user.emailVerified) {
+      if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
         const customToSync = res.entries.filter((e) => e.isCustom).slice(0, 50);
         void runCloudOp(async () => {
           for (const item of customToSync) {
-            await upsertCloudEntry(user.uid, item, cloudEntryIdsRef.current.has(item.id));
+            await upsertCloudEntry(user.uid, item, cloudEntryIdsRef.current.has(item.id), syncPrefs);
             cloudEntryIdsRef.current.add(item.id);
           }
         });
@@ -803,13 +1156,13 @@ export default function App() {
     );
 
     setEntries(updatedEntries);
-    if (user && user.emailVerified) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.customEntries) {
       const itemsToUpload = (
         mode === 'merge' ? importPreviewResult.newEntries : updatedEntries.filter((e) => e.isCustom)
       ).slice(0, 100);
       void runCloudOp(async () => {
         for (const item of itemsToUpload) {
-          await upsertCloudEntry(user.uid, item, cloudEntryIdsRef.current.has(item.id));
+          await upsertCloudEntry(user.uid, item, cloudEntryIdsRef.current.has(item.id), syncPrefs);
           cloudEntryIdsRef.current.add(item.id);
         }
       });
@@ -826,13 +1179,17 @@ export default function App() {
   // Lab Profile Handlers
   const handleSelectProfile = (id: string) => {
     setActiveProfileId(id);
-    if (user && user.emailVerified) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.labProfiles) {
       void runCloudOp(() =>
-        saveCloudWorkspaceState(user.uid, {
-          activeProfileId: id,
-          favorites,
-          deletedBuiltinIds: deletedBuiltinIdsRef.current,
-        })
+        saveCloudWorkspaceState(
+          user.uid,
+          {
+            activeProfileId: id,
+            favorites,
+            deletedBuiltinIds: deletedBuiltinIdsRef.current,
+          },
+          syncPrefs
+        )
       );
     }
   };
@@ -845,14 +1202,18 @@ export default function App() {
     };
     setLabProfiles((prev) => [...prev, newProfile]);
     setActiveProfileId(newProfile.id);
-    if (user && user.emailVerified) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.labProfiles) {
       void runCloudOp(async () => {
-        await upsertCloudProfile(user.uid, newProfile);
-        await saveCloudWorkspaceState(user.uid, {
-          activeProfileId: newProfile.id,
-          favorites,
-          deletedBuiltinIds: deletedBuiltinIdsRef.current,
-        });
+        await upsertCloudProfile(user.uid, newProfile, syncPrefs);
+        await saveCloudWorkspaceState(
+          user.uid,
+          {
+            activeProfileId: newProfile.id,
+            favorites,
+            deletedBuiltinIds: deletedBuiltinIdsRef.current,
+          },
+          syncPrefs
+        );
       });
     }
     addToast(t('toast.profileCreated', { name }));
@@ -866,15 +1227,19 @@ export default function App() {
     if (nextActiveId !== activeProfileId) {
       setActiveProfileId(nextActiveId);
     }
-    if (user && user.emailVerified) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.labProfiles) {
       void runCloudOp(async () => {
-        await deleteCloudProfile(user.uid, id);
+        await deleteCloudProfile(user.uid, id, syncPrefs);
         if (nextActiveId !== activeProfileId) {
-          await saveCloudWorkspaceState(user.uid, {
-            activeProfileId: nextActiveId,
-            favorites,
-            deletedBuiltinIds: deletedBuiltinIdsRef.current,
-          });
+          await saveCloudWorkspaceState(
+            user.uid,
+            {
+              activeProfileId: nextActiveId,
+              favorites,
+              deletedBuiltinIds: deletedBuiltinIdsRef.current,
+            },
+            syncPrefs
+          );
         }
       });
     }
@@ -887,13 +1252,17 @@ export default function App() {
       ? favorites.filter((item) => item !== id)
       : [id, ...favorites];
     setFavorites(nextFavs);
-    if (user && user.emailVerified) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.favorites) {
       void runCloudOp(() =>
-        saveCloudWorkspaceState(user.uid, {
-          activeProfileId,
-          favorites: nextFavs,
-          deletedBuiltinIds: deletedBuiltinIdsRef.current,
-        })
+        saveCloudWorkspaceState(
+          user.uid,
+          {
+            activeProfileId,
+            favorites: nextFavs,
+            deletedBuiltinIds: deletedBuiltinIdsRef.current,
+          },
+          syncPrefs
+        )
       );
     }
   };
@@ -909,8 +1278,8 @@ export default function App() {
       updatedAt: now,
     };
     setCollections((prev) => [newCol, ...prev]);
-    if (user && user.emailVerified) {
-      void runCloudOp(() => upsertCloudCollection(user.uid, newCol));
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.collections) {
+      void runCloudOp(() => upsertCloudCollection(user.uid, newCol, syncPrefs));
     }
     addToast(t('toast.collectionCreated', { name }));
   };
@@ -926,16 +1295,16 @@ export default function App() {
         return c;
       })
     );
-    if (user && user.emailVerified && updatedCol) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.collections && updatedCol) {
       const colToSync = updatedCol;
-      void runCloudOp(() => upsertCloudCollection(user.uid, colToSync));
+      void runCloudOp(() => upsertCloudCollection(user.uid, colToSync, syncPrefs));
     }
   };
 
   const handleDeleteCollection = (id: string) => {
     setCollections((prev) => prev.filter((c) => c.id !== id));
-    if (user && user.emailVerified) {
-      void runCloudOp(() => deleteCloudCollection(user.uid, id));
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.collections) {
+      void runCloudOp(() => deleteCloudCollection(user.uid, id, syncPrefs));
     }
     addToast(t('toast.collectionDeleted'), 'info');
   };
@@ -954,9 +1323,9 @@ export default function App() {
         return updatedCol;
       })
     );
-    if (user && user.emailVerified && updatedCol) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.collections && updatedCol) {
       const colToSync = updatedCol;
-      void runCloudOp(() => upsertCloudCollection(user.uid, colToSync));
+      void runCloudOp(() => upsertCloudCollection(user.uid, colToSync, syncPrefs));
     }
     addToast(t('toast.addedToCollection'));
   };
@@ -974,9 +1343,9 @@ export default function App() {
         return updatedCol;
       })
     );
-    if (user && user.emailVerified && updatedCol) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.collections && updatedCol) {
       const colToSync = updatedCol;
-      void runCloudOp(() => upsertCloudCollection(user.uid, colToSync));
+      void runCloudOp(() => upsertCloudCollection(user.uid, colToSync, syncPrefs));
     }
   };
 
@@ -992,23 +1361,23 @@ export default function App() {
       updatedAt: now,
     };
     setPlaybooks((prev) => [newPb, ...prev]);
-    if (user && user.emailVerified) {
-      void runCloudOp(() => upsertCloudPlaybook(user.uid, newPb));
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.playbooks) {
+      void runCloudOp(() => upsertCloudPlaybook(user.uid, newPb, syncPrefs));
     }
     addToast(t('toast.playbookCreated', { title }));
   };
 
   const handleUpdatePlaybook = (updated: Playbook) => {
     setPlaybooks((prev) => prev.map((pb) => (pb.id === updated.id ? updated : pb)));
-    if (user && user.emailVerified) {
-      void runCloudOp(() => upsertCloudPlaybook(user.uid, updated));
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.playbooks) {
+      void runCloudOp(() => upsertCloudPlaybook(user.uid, updated, syncPrefs));
     }
   };
 
   const handleDeletePlaybook = (id: string) => {
     setPlaybooks((prev) => prev.filter((pb) => pb.id !== id));
-    if (user && user.emailVerified) {
-      void runCloudOp(() => deleteCloudPlaybook(user.uid, id));
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.playbooks) {
+      void runCloudOp(() => deleteCloudPlaybook(user.uid, id, syncPrefs));
     }
     addToast(t('toast.playbookDeleted'), 'info');
   };
@@ -1034,9 +1403,9 @@ export default function App() {
         return updatedPb;
       })
     );
-    if (user && user.emailVerified && updatedPb) {
+    if (user && user.emailVerified && syncPrefs.enabled && syncPrefs.types.playbooks && updatedPb) {
       const pbToSync = updatedPb;
-      void runCloudOp(() => upsertCloudPlaybook(user.uid, pbToSync));
+      void runCloudOp(() => upsertCloudPlaybook(user.uid, pbToSync, syncPrefs));
     }
     addToast(t('toast.addedToPlaybook'));
   };
@@ -1318,6 +1687,7 @@ export default function App() {
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         entriesCount={entries.length}
         hasApiKey={Boolean(config.apiKey)}
+        isCloudSyncEnabled={syncPrefs.enabled}
         theme={theme}
         onCycleTheme={cycleTheme}
         onToggleLanguage={handleToggleLanguage}
@@ -1336,6 +1706,32 @@ export default function App() {
           vars={targetVars}
           onUpdateVars={handleUpdateTargetVars}
         />
+
+        {cloudEntriesWarningCount !== null && (
+          <div
+            role="alert"
+            className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/70 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-bold text-amber-900 dark:text-amber-300">
+                  {t('firebase.tooManyEntriesTitle', { count: cloudEntriesWarningCount })}
+                </p>
+                <p className="text-amber-800/90 dark:text-amber-200/80 leading-relaxed">
+                  {t('firebase.tooManyEntriesWarning')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCloudEntriesWarningCount(null)}
+              className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors shrink-0"
+            >
+              {t('common.close')}
+            </button>
+          </div>
+        )}
 
         {quarantineCount > 0 && (
           <div
@@ -1580,8 +1976,14 @@ export default function App() {
             onSelectImportFile={handleSelectImportFile}
             onRequestResetDefaults={handleRequestResetDefaults}
             onRestoreBackup={handleRestoreBackup}
+            syncPrefs={syncPrefs}
+            onUpdateSyncPrefs={setSyncPrefs}
             onCloudSyncNow={() => syncWorkspaceWithCloud(true)}
+            onExportCloudData={handleExportMyCloudData}
+            onRequestDeleteCloudData={handleRequestDeleteCloudData}
+            onRequestDeleteAccount={handleRequestDeleteAccount}
             isCloudSyncing={isCloudSyncing}
+            isCloudActionLoading={isCloudActionLoading}
             totalEntriesCount={entries.length}
             customEntriesCount={customNotesCount}
           />
@@ -1593,6 +1995,14 @@ export default function App() {
             onClose={() => setIsImportModalOpen(false)}
             result={importPreviewResult}
             onConfirmImport={handleConfirmImport}
+          />
+        )}
+
+        {syncConflicts.length > 0 && (
+          <SyncConflictModal
+            conflicts={syncConflicts}
+            onResolve={(entryId, choice) => void handleResolveSyncConflict(entryId, choice)}
+            onClose={() => setSyncConflicts([])}
           />
         )}
       </Suspense>

@@ -16,6 +16,7 @@ import {
   Cloud,
   LogIn,
   LogOut,
+  Trash2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { OpenRouterConfig } from '../types/cyber';
@@ -27,6 +28,8 @@ import {
   downloadBackupByKey,
 } from '../services/storage';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
+import { CloudSyncPreferences, CloudSyncTypePrefs } from '../services/syncPrefs';
+import { CloudSyncConsentModal } from './CloudSyncConsentModal';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -40,8 +43,14 @@ interface SettingsModalProps {
   onSelectImportFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onRequestResetDefaults: () => void;
   onRestoreBackup: (backupKey: string) => void;
+  syncPrefs: CloudSyncPreferences;
+  onUpdateSyncPrefs: (prefs: CloudSyncPreferences) => void;
   onCloudSyncNow?: () => Promise<void>;
+  onExportCloudData?: () => Promise<void>;
+  onRequestDeleteCloudData?: () => void;
+  onRequestDeleteAccount?: () => void;
   isCloudSyncing?: boolean;
+  isCloudActionLoading?: boolean;
   totalEntriesCount: number;
   customEntriesCount: number;
 }
@@ -58,8 +67,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectImportFile,
   onRequestResetDefaults,
   onRestoreBackup,
+  syncPrefs,
+  onUpdateSyncPrefs,
   onCloudSyncNow,
+  onExportCloudData,
+  onRequestDeleteCloudData,
+  onRequestDeleteAccount,
   isCloudSyncing,
+  isCloudActionLoading,
   totalEntriesCount,
   customEntriesCount,
 }) => {
@@ -67,6 +82,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const dir = i18n.dir();
   const { user, isSigningIn, signIn, signOut } = useFirebaseAuth();
   const [authErrorMsg, setAuthErrorMsg] = useState<string | null>(null);
+  const [isConsentOpen, setIsConsentOpen] = useState(false);
 
   const [apiKey, setApiKey] = useState(config.apiKey || '');
   const [model, setModel] = useState(config.model || 'deepseek/deepseek-chat');
@@ -100,6 +116,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isConsentOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
@@ -125,7 +142,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, isConsentOpen]);
 
   if (!isOpen) return null;
 
@@ -150,7 +167,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div
+    <>
+      <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -193,12 +211,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </h3>
               <span
                 className={`text-xs px-2 py-0.5 rounded font-medium ${
-                  user
+                  user && syncPrefs.enabled
                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
                     : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {user ? t('firebase.syncedBadge') : t('firebase.localOnlyBadge')}
+                {user
+                  ? syncPrefs.enabled
+                    ? t('firebase.syncedBadge')
+                    : t('firebase.signedInLocalBadge')
+                  : t('firebase.localOnlyBadge')}
               </span>
             </div>
 
@@ -229,8 +251,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {onCloudSyncNow && (
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {onCloudSyncNow && syncPrefs.enabled && (
                     <button
                       type="button"
                       disabled={isCloudSyncing}
@@ -275,6 +297,119 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span>{t('firebase.signInGoogle')}</span>
               </button>
             )}
+
+            {/* Explicit Opt-In Sync Toggle + Per-Type Checkboxes */}
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={syncPrefs.enabled}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setIsConsentOpen(true);
+                    } else {
+                      onUpdateSyncPrefs({
+                        ...syncPrefs,
+                        enabled: false,
+                      });
+                    }
+                  }}
+                  className="mt-0.5 rounded bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-emerald-500 focus:ring-emerald-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {t('firebase.enableSyncLabel')}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t('firebase.enableSyncHint')}
+                  </div>
+                </div>
+              </label>
+
+              <div className="space-y-1.5 ps-2 border-s-2 border-slate-200 dark:border-slate-800">
+                <div className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {t('firebase.syncTypesTitle')}
+                </div>
+                {(
+                  [
+                    ['customEntries', t('firebase.typeCustomEntries')],
+                    ['favorites', t('firebase.typeFavorites')],
+                    ['collections', t('firebase.typeCollections')],
+                    ['playbooks', t('firebase.typePlaybooks')],
+                    ['labProfiles', t('firebase.typeLabProfiles')],
+                  ] as Array<[keyof CloudSyncTypePrefs, string]>
+                ).map(([typeKey, label]) => (
+                  <label key={typeKey} className="flex items-start gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={syncPrefs.types[typeKey]}
+                      onChange={(e) => {
+                        onUpdateSyncPrefs({
+                          ...syncPrefs,
+                          types: {
+                            ...syncPrefs.types,
+                            [typeKey]: e.target.checked,
+                          },
+                        });
+                      }}
+                      className="mt-0.5 rounded bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-emerald-500 focus:ring-emerald-500"
+                    />
+                    <div>
+                      <span className="text-slate-700 dark:text-slate-300">{label}</span>
+                      {typeKey === 'labProfiles' && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                          {t('firebase.typeLabProfilesHint')}
+                        </p>
+                      )}
+                    </div>
+                  </label>
+                ))}
+              </div>
+
+              {user && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 flex-wrap">
+                  {onExportCloudData && (
+                    <button
+                      type="button"
+                      disabled={isCloudActionLoading}
+                      onClick={() => void onExportCloudData()}
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        {isCloudActionLoading
+                          ? t('firebase.exportingCloudData')
+                          : t('firebase.exportMyCloudData')}
+                      </span>
+                    </button>
+                  )}
+
+                  {onRequestDeleteCloudData && (
+                    <button
+                      type="button"
+                      disabled={isCloudActionLoading}
+                      onClick={onRequestDeleteCloudData}
+                      className="px-3 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300 border border-red-500/30 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t('firebase.deleteCloudDataBtn')}</span>
+                    </button>
+                  )}
+
+                  {onRequestDeleteAccount && (
+                    <button
+                      type="button"
+                      disabled={isCloudActionLoading}
+                      onClick={onRequestDeleteAccount}
+                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t('firebase.deleteAccountBtn')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Section 1: OpenRouter API */}
@@ -593,6 +728,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+      </div>
+
+      <CloudSyncConsentModal
+        isOpen={isConsentOpen}
+        onClose={() => setIsConsentOpen(false)}
+        selectedTypes={syncPrefs.types}
+        onAccept={() => {
+          onUpdateSyncPrefs({
+            ...syncPrefs,
+            enabled: true,
+            consentAcceptedAt: new Date().toISOString(),
+          });
+        }}
+      />
+    </>
   );
 };

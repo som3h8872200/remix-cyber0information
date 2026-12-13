@@ -61,6 +61,10 @@
           "type": "array",
           "description": "Bounded list of hidden built-in entry IDs (max 200)."
         },
+        "deletedCustomIds": {
+          "type": "array",
+          "description": "Bounded tombstone list of deleted custom entry IDs (max 500)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
