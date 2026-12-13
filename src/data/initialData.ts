@@ -1,4 +1,4 @@
-import { CyberEntry } from '../types/cyber';
+import { CyberEntry, MitrePhase } from '../types/cyber';
 
 export const INITIAL_ENTRIES: CyberEntry[] = [
   {
@@ -486,8 +486,9 @@ export const CATEGORY_LABELS: Record<string, { ar: string; en: string; icon: str
   cve_exploit: { ar: 'ثغرات CVE وهجمات مخصصة', en: 'CVE & Exploits', icon: 'Bug' },
 };
 
-export const MITRE_PHASES = [
+export const MITRE_PHASES: MitrePhase[] = [
   'Reconnaissance',
+  'Resource Development',
   'Initial Access',
   'Execution',
   'Persistence',
@@ -497,5 +498,24 @@ export const MITRE_PHASES = [
   'Discovery',
   'Lateral Movement',
   'Collection',
-  'Exfiltration'
+  'Command and Control',
+  'Exfiltration',
+  'Impact',
 ];
+
+export const MITRE_PHASE_LABELS: Record<MitrePhase, { ar: string; en: string }> = {
+  Reconnaissance: { ar: 'الاستطلاع', en: 'Reconnaissance' },
+  'Resource Development': { ar: 'تطوير الموارد', en: 'Resource Development' },
+  'Initial Access': { ar: 'الوصول الأولي', en: 'Initial Access' },
+  Execution: { ar: 'التنفيذ', en: 'Execution' },
+  Persistence: { ar: 'تثبيت التواجد', en: 'Persistence' },
+  'Privilege Escalation': { ar: 'تصعيد الصلاحيات', en: 'Privilege Escalation' },
+  'Defense Evasion': { ar: 'تخطي الدفاعات', en: 'Defense Evasion' },
+  'Credential Access': { ar: 'سرقة التوثيق والهاشات', en: 'Credential Access' },
+  Discovery: { ar: 'الاستكشاف الداخلي', en: 'Discovery' },
+  'Lateral Movement': { ar: 'التحرك الجانبي', en: 'Lateral Movement' },
+  Collection: { ar: 'جمع البيانات', en: 'Collection' },
+  'Command and Control': { ar: 'التحكم والسيطرة C2', en: 'Command and Control' },
+  Exfiltration: { ar: 'تهريب البيانات', en: 'Exfiltration' },
+  Impact: { ar: 'التأثير والتعطيل', en: 'Impact' },
+};

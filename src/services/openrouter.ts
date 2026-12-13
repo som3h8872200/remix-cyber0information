@@ -1,4 +1,5 @@
 import { AiParsedResult, AttackCategory, DifficultyLevel, MitrePhase, OpenRouterConfig, TargetOS } from '../types/cyber';
+import { normalizeToolName } from '../utils/tools';
 
 export const POPULAR_OPENROUTER_MODELS = [
   { id: 'deepseek/deepseek-chat', name: 'DeepSeek V3 (سريع ودقيق واقتصادي جداً - مُستحسن)', recommended: true },
@@ -10,7 +11,7 @@ export const POPULAR_OPENROUTER_MODELS = [
 ];
 
 const SYSTEM_PROMPT = `You are the core intelligence parsing engine of the offensive cybersecurity knowledge platform "Cyber0information".
-The user is a specialized cybersecurity and penetration testing student who records daily lab notes, tools, commands, CVE analysis, techniques, and cheat sheets.
+The user is an offensive cybersecurity specialist who records daily lab and engagement notes, tools, commands, CVE analysis, techniques, and cheat sheets.
 Your job is to analyze their raw input (which may be in Arabic, English, or a mix of commands and messy notes) and automatically extract, organize, and classify it into a clean, structured JSON object.
 
 Strict Rules:
@@ -20,7 +21,7 @@ Strict Rules:
   "title": "عنوان واضح واحترافي بالعربية للموضوع أو الأداة أو الهجوم",
   "titleEn": "Clear professional English title",
   "category": "recon" | "web" | "network" | "active_directory" | "priv_esc" | "password_cracking" | "post_exploit" | "reverse_engineering" | "cve_exploit",
-  "phase": "Reconnaissance" | "Initial Access" | "Execution" | "Persistence" | "Privilege Escalation" | "Defense Evasion" | "Credential Access" | "Discovery" | "Lateral Movement" | "Collection" | "Exfiltration",
+  "phase": "Reconnaissance" | "Resource Development" | "Initial Access" | "Execution" | "Persistence" | "Privilege Escalation" | "Defense Evasion" | "Credential Access" | "Discovery" | "Lateral Movement" | "Collection" | "Command and Control" | "Exfiltration" | "Impact",
   "tool": "اسم الأداة الرئيسية المستخدمة مثل Nmap, SQLmap, Mimikatz, Burp Suite, Bash, إلخ",
   "difficulty": "Beginner" | "Intermediate" | "Advanced" | "Expert",
   "targetOS": "Linux" | "Windows" | "Cross-Platform" | "Web" | "Network" | "Cloud",
@@ -38,18 +39,7 @@ Strict Rules:
   "mitreId": "رمز مصفوفة MITRE ATT&CK إن أمكن مثل T1046 أو T1558",
   "mitigation": "طريقة الحماية والتصدي والكشف لهذا الهجوم لخبراء الدفاع السيبراني Blue Team",
   "notes": "نصائح أو ملاحظات وتنبيهات عملية للمختبر"
-}
-
-Categorization Guidelines:
-- recon: Port scanning, OSINT, subdomains, directory brute-force, DNS, Shodan, Nmap, Whois.
-- web: SQLi, XSS, SSRF, LFI/RFI, Burp Suite, SQLmap, Nikto, OWASP, JWT, API pentesting.
-- network: Wireshark, Responder, LLMNR, ARP spoofing, WiFi, Aircrack, Bettercap.
-- active_directory: Kerberoasting, AS-REP roasting, BloodHound, Mimikatz, DCSync, Pass the Hash, Golden Ticket.
-- priv_esc: LinPEAS, WinPEAS, SUID, Sudo abuse, PrintSpoofer, DirtyCow, RottenPotato, Token impersonation.
-- password_cracking: Hashcat, John the Ripper, Hydra, Medusa, wordlists, GPU cracking.
-- post_exploit: Chisel, Port forwarding, Metasploit, Reverse Shells, Ligolo, Pivoting.
-- reverse_engineering: Ghidra, IDA Pro, x64dbg, Radare2, Malware analysis, deobfuscation.
-- cve_exploit: Specific public exploit POCs (e.g. Log4j, EternalBlue, ProxyLogon).`;
+}`;
 
 export async function parseWithOpenRouter(
   rawInput: string,
@@ -136,6 +126,8 @@ export function parseLocallyWithHeuristics(rawInput: string): AiParsedResult {
   else if (lower.includes('ghidra')) detectedTool = 'Ghidra';
   else if (lower.includes('wireshark') || lower.includes('tshark')) detectedTool = 'Wireshark';
 
+  const canonicalTool = normalizeToolName(detectedTool);
+
   // Detect category & phase
   let category: AttackCategory = 'recon';
   let phase: MitrePhase = 'Reconnaissance';
@@ -168,7 +160,9 @@ export function parseLocallyWithHeuristics(rawInput: string): AiParsedResult {
 
   // Detect Target OS
   let targetOS: TargetOS = 'Cross-Platform';
-  if (lower.includes('windows') || lower.includes('active directory') || lower.includes('powershell') || lower.includes('mimikatz')) {
+  if (lower.includes('cloud') || lower.includes('aws') || lower.includes('azure') || lower.includes('gcp') || lower.includes('s3')) {
+    targetOS = 'Cloud';
+  } else if (lower.includes('windows') || lower.includes('active directory') || lower.includes('powershell') || lower.includes('mimikatz')) {
     targetOS = 'Windows';
   } else if (lower.includes('linux') || lower.includes('suid') || lower.includes('linpeas') || lower.includes('/etc/shadow') || lower.includes('bash')) {
     targetOS = 'Linux';
@@ -187,7 +181,7 @@ export function parseLocallyWithHeuristics(rawInput: string): AiParsedResult {
       const cleanCmd = line.replace(/^[$#>]\s*/, '');
       commandLines.push({
         command: cleanCmd,
-        description: `أمر ${detectedTool} مستخرج تلقائياً من الملاحظات.`,
+        description: `أمر ${canonicalTool} مستخرج تلقائياً من الملاحظات.`,
         flagsExplanation: 'تم استخراج هذا الأمر وتحليله عبر المصنف الذكي المدمج.'
       });
     }
@@ -195,35 +189,37 @@ export function parseLocallyWithHeuristics(rawInput: string): AiParsedResult {
 
   if (commandLines.length === 0) {
     commandLines.push({
-      command: lines[0] || `${detectedTool.toLowerCase()} -h`,
+      command: lines[0] || `${canonicalTool.toLowerCase()} -h`,
       description: 'أمر أساسي مستخرج من الملاحظات المدخلة.',
       flagsExplanation: 'راجع شاشة التعديل لتخصيص الخيارات والمعاملات.'
     });
   }
 
   // Extract tags
-  const tagsSet = new Set<string>([detectedTool.toLowerCase().replace(/\s+/g, '-'), category]);
+  const tagsSet = new Set<string>([canonicalTool.toLowerCase().replace(/[\s/]+/g, '-'), category]);
   if (lower.includes('linux')) tagsSet.add('linux');
   if (lower.includes('windows')) tagsSet.add('windows');
+  if (lower.includes('cloud')) tagsSet.add('cloud');
   if (lower.includes('kerberos')) tagsSet.add('kerberos');
   if (lower.includes('cve')) tagsSet.add('cve');
   if (lower.includes('recon')) tagsSet.add('recon');
 
   return {
-    title: `توثيق: ${detectedTool} - ${getCategoryArabicName(category)}`,
-    titleEn: `${detectedTool} Operations & Notes`,
+    title: `توثيق: ${canonicalTool} - ${getCategoryArabicName(category)}`,
+    titleEn: `${canonicalTool} Operations & Notes`,
     category,
     phase,
-    tool: detectedTool,
+    tool: canonicalTool,
     difficulty: 'Intermediate',
     targetOS,
-    description: lines.length > 1 ? lines.slice(0, 3).join(' ') : `توثيق وإجراءات هجومية مستخرجة حول أداة ${detectedTool}.`,
+    description: lines.length > 1 ? lines.slice(0, 3).join(' ') : `توثيق وإجراءات هجومية مستخرجة حول أداة ${canonicalTool}.`,
     commands: commandLines,
     prerequisites: ['شل أولي أو وصول إلى الهدف أو بيئة المعمل الافتراضي'],
     tags: Array.from(tagsSet),
     mitreId: phase === 'Reconnaissance' ? 'T1595' : phase === 'Credential Access' ? 'T1003' : 'T1059',
     mitigation: 'تطبيق التحديثات الدورية ومراقبة النشاط المشبوه في السجلات وتقييد الصلاحيات غير الضرورية.',
-    notes: 'تمت معالجة هذه التدوينة عبر المصنف الداخلي للمنصة، يمكنك تعديلها أو ربط OpenRouter API لمزيد من التفصيل العميق.',
+    notes: 'تمت معالجة هذه التدوينة عبر المصنف الداخلي للمنصة (غير مُراجَع). يمكنك مراجعتها وحفظها.',
+    verified: false,
   };
 }
 
@@ -242,15 +238,26 @@ function getCategoryArabicName(cat: AttackCategory): string {
   }
 }
 
-function sanitizeAiResult(raw: Record<string, unknown>, originalInput: string): AiParsedResult {
+export function sanitizeAiResult(raw: Record<string, unknown>, originalInput: string): AiParsedResult {
   const categories: AttackCategory[] = [
     'recon', 'web', 'network', 'active_directory', 'priv_esc',
     'password_cracking', 'post_exploit', 'reverse_engineering', 'cve_exploit'
   ];
   const phases: MitrePhase[] = [
-    'Reconnaissance', 'Initial Access', 'Execution', 'Persistence',
-    'Privilege Escalation', 'Defense Evasion', 'Credential Access',
-    'Discovery', 'Lateral Movement', 'Collection', 'Exfiltration'
+    'Reconnaissance',
+    'Resource Development',
+    'Initial Access',
+    'Execution',
+    'Persistence',
+    'Privilege Escalation',
+    'Defense Evasion',
+    'Credential Access',
+    'Discovery',
+    'Lateral Movement',
+    'Collection',
+    'Command and Control',
+    'Exfiltration',
+    'Impact',
   ];
   const difficulties: DifficultyLevel[] = ['Beginner', 'Intermediate', 'Advanced', 'Expert'];
   const targets: TargetOS[] = ['Linux', 'Windows', 'Cross-Platform', 'Web', 'Network', 'Cloud'];
@@ -278,13 +285,20 @@ function sanitizeAiResult(raw: Record<string, unknown>, originalInput: string): 
   }
 
   const tags = Array.isArray(raw.tags) ? raw.tags.map(t => String(t).trim()).filter(Boolean) : ['cybersecurity', 'offensive-security'];
+  const toolName = normalizeToolName(String(raw.tool || 'Cyber Tool'));
+  const mitreId = raw.mitreId ? String(raw.mitreId).trim() : undefined;
+  const mitreIds = Array.isArray(raw.mitreIds)
+    ? raw.mitreIds.map((m) => String(m).trim()).filter(Boolean)
+    : mitreId
+      ? [mitreId]
+      : undefined;
 
   return {
     title: String(raw.title || 'توثيق أمني جديد').trim(),
     titleEn: String(raw.titleEn || 'Cyber Technique').trim(),
     category,
     phase,
-    tool: String(raw.tool || 'Cyber Tool').trim(),
+    tool: toolName,
     difficulty,
     targetOS,
     description: String(raw.description || originalInput.slice(0, 150)).trim(),
@@ -292,9 +306,17 @@ function sanitizeAiResult(raw: Record<string, unknown>, originalInput: string): 
     prerequisites: Array.isArray(raw.prerequisites) ? raw.prerequisites.map(p => String(p).trim()).filter(Boolean) : [],
     tags,
     cveOrRef: raw.cveOrRef ? String(raw.cveOrRef).trim() : undefined,
-    mitreId: raw.mitreId ? String(raw.mitreId).trim() : undefined,
+    mitreId,
+    mitreIds,
     mitigation: raw.mitigation ? String(raw.mitigation).trim() : undefined,
+    detection: raw.detection ? String(raw.detection).trim() : undefined,
     notes: raw.notes ? String(raw.notes).trim() : undefined,
+    sources: Array.isArray(raw.sources) ? raw.sources.map((s) => String(s).trim()).filter(Boolean) : undefined,
+    lastVerified: raw.lastVerified ? String(raw.lastVerified).trim() : undefined,
+    verificationStatus: raw.verificationStatus === 'official' || raw.verificationStatus === 'reviewed' || raw.verificationStatus === 'draft'
+      ? raw.verificationStatus
+      : 'reviewed',
+    verified: true,
   };
 }
 

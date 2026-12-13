@@ -1,0 +1,412 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable hardened global primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 500));
+    }
+
+    function isOptStringList(data, key, maxItems) {
+      return !(key in data) || isValidStringList(data[key], maxItems);
+    }
+
+    // Pillar 2: Standalone Validation Blueprints (never use existing() or diff())
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 256
+        && data.email == request.auth.token.email
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && isOptStr(data, 'photoURL', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'activeProfileId', 'favorites', 'deletedBuiltinIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'activeProfileId', 'favorites', 'deletedBuiltinIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.activeProfileId)
+        && isValidStringList(data.favorites, 500)
+        && isValidStringList(data.deletedBuiltinIds, 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommandItem(cmd) {
+      return cmd is map
+        && cmd.keys().hasAll(['id', 'command', 'description'])
+        && cmd.keys().hasOnly(['id', 'command', 'description', 'explanation', 'flagsExplanation'])
+        && cmd.id is string
+        && cmd.id.size() >= 1
+        && cmd.id.size() <= 128
+        && cmd.command is string
+        && cmd.command.size() >= 1
+        && cmd.command.size() <= 4000
+        && cmd.description is string
+        && cmd.description.size() <= 2000
+        && isOptStr(cmd, 'explanation', 4000)
+        && isOptStr(cmd, 'flagsExplanation', 4000);
+    }
+
+    function isValidCyberEntry(data, userId, entryId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'title', 'category', 'phase', 'tool',
+          'difficulty', 'targetOS', 'description', 'commands', 'tags',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'title', 'titleEn', 'category', 'phase', 'tool',
+          'difficulty', 'targetOS', 'description', 'commands', 'prerequisites',
+          'tags', 'cveOrRef', 'mitreId', 'mitreIds', 'mitigation', 'detection',
+          'notes', 'sources', 'lastVerified', 'verificationStatus',
+          'isCustom', 'verified', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.id)
+        && data.id == entryId
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 300
+        && isOptStr(data, 'titleEn', 300)
+        && data.category is string
+        && data.category in [
+          'recon', 'web', 'network', 'active_directory', 'priv_esc',
+          'password_cracking', 'post_exploit', 'reverse_engineering', 'cve_exploit'
+        ]
+        && data.phase is string
+        && data.phase in [
+          'Reconnaissance', 'Resource Development', 'Initial Access', 'Execution',
+          'Persistence', 'Privilege Escalation', 'Defense Evasion', 'Credential Access',
+          'Discovery', 'Lateral Movement', 'Collection', 'Command and Control',
+          'Exfiltration', 'Impact'
+        ]
+        && data.tool is string
+        && data.tool.size() >= 1
+        && data.tool.size() <= 120
+        && data.difficulty is string
+        && data.difficulty in ['Beginner', 'Intermediate', 'Advanced', 'Expert']
+        && data.targetOS is string
+        && data.targetOS in ['Linux', 'Windows', 'Cross-Platform', 'Web', 'Network', 'Cloud']
+        && data.description is string
+        && data.description.size() <= 8000
+        && data.commands is list
+        && data.commands.size() <= 50
+        && (data.commands.size() == 0 || isValidCommandItem(data.commands[0]))
+        && isOptStringList(data, 'prerequisites', 30)
+        && isValidStringList(data.tags, 30)
+        && isOptStr(data, 'cveOrRef', 200)
+        && isOptStr(data, 'mitreId', 40)
+        && isOptStringList(data, 'mitreIds', 20)
+        && isOptStr(data, 'mitigation', 6000)
+        && isOptStr(data, 'detection', 6000)
+        && isOptStr(data, 'notes', 10000)
+        && isOptStringList(data, 'sources', 20)
+        && isOptStr(data, 'lastVerified', 40)
+        && (!('verificationStatus' in data) || (data.verificationStatus is string && data.verificationStatus in ['draft', 'reviewed', 'official']))
+        && isOptBool(data, 'isCustom')
+        && isOptBool(data, 'verified')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLabProfile(data, userId, profileId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'name', 'targetIp', 'targetDomain', 'targetPort',
+          'attackerIp', 'attackerPort', 'wordlistPath', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'name', 'targetIp', 'targetDomain', 'targetPort',
+          'attackerIp', 'attackerPort', 'wordlistPath', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.id)
+        && data.id == profileId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.targetIp is string
+        && data.targetIp.size() <= 100
+        && data.targetDomain is string
+        && data.targetDomain.size() <= 253
+        && data.targetPort is string
+        && data.targetPort.size() <= 10
+        && data.attackerIp is string
+        && data.attackerIp.size() <= 100
+        && data.attackerPort is string
+        && data.attackerPort.size() <= 10
+        && data.wordlistPath is string
+        && data.wordlistPath.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCollection(data, userId, collectionId) {
+      return data.keys().hasAll(['ownerId', 'id', 'name', 'entryIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'id', 'name', 'description', 'entryIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.id)
+        && data.id == collectionId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && isOptStr(data, 'description', 1000)
+        && isValidStringList(data.entryIds, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlaybookStep(step) {
+      return step is map
+        && step.keys().hasAll(['id', 'entryId'])
+        && step.keys().hasOnly(['id', 'entryId', 'note', 'completed'])
+        && step.id is string
+        && step.id.size() >= 1
+        && step.id.size() <= 128
+        && step.entryId is string
+        && step.entryId.size() >= 1
+        && step.entryId.size() <= 128
+        && isOptStr(step, 'note', 1000)
+        && isOptBool(step, 'completed');
+    }
+
+    function isValidPlaybook(data, userId, playbookId) {
+      return data.keys().hasAll(['ownerId', 'id', 'title', 'steps', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'id', 'title', 'description', 'steps', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.id)
+        && data.id == playbookId
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && isOptStr(data, 'description', 1000)
+        && data.steps is list
+        && data.steps.size() <= 100
+        && (data.steps.size() == 0 || isValidPlaybookStep(data.steps[0]))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Isolated Private User Account (PII)
+    match /users/{userId}/private/account {
+      allow get: if isOwner(userId) && isVerifiedUser() && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+      allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId);
+    }
+
+    // User Workspace Preferences (non-PII)
+    match /users/{userId}/workspace/state {
+      allow get: if isOwner(userId) && isVerifiedUser() && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidWorkspaceState(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidWorkspaceState(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeProfileId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['favorites', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['deletedBuiltinIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeProfileId', 'favorites', 'deletedBuiltinIds', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId);
+    }
+
+    // User Offensive Cybersecurity Entries
+    match /users/{userId}/entries/{entryId} {
+      allow get: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(entryId);
+      allow list: if isOwner(userId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(entryId)
+        && isOwner(userId)
+        && isValidCyberEntry(incoming(), userId, entryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(entryId)
+        && isOwner(userId)
+        && isValidCyberEntry(incoming(), userId, entryId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Quick Notes Edit
+          incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']) ||
+          // Action: Verification Approval
+          incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'verificationStatus', 'lastVerified', 'updatedAt']) ||
+          // Action: Full Entry Edit
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'titleEn', 'category', 'phase', 'tool', 'difficulty',
+            'targetOS', 'description', 'commands', 'prerequisites', 'tags',
+            'cveOrRef', 'mitreId', 'mitreIds', 'mitigation', 'detection',
+            'notes', 'sources', 'lastVerified', 'verificationStatus',
+            'isCustom', 'verified', 'updatedAt'
+          ])
+        );
+      allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(entryId);
+    }
+
+    // User Lab Profiles
+    match /users/{userId}/profiles/{profileId} {
+      allow get: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(profileId);
+      allow list: if isOwner(userId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(profileId)
+        && isOwner(userId)
+        && isValidLabProfile(incoming(), userId, profileId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(profileId)
+        && isOwner(userId)
+        && isValidLabProfile(incoming(), userId, profileId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'targetIp', 'targetDomain', 'targetPort',
+          'attackerIp', 'attackerPort', 'wordlistPath', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(profileId);
+    }
+
+    // User Named Collections
+    match /users/{userId}/collections/{collectionId} {
+      allow get: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(collectionId);
+      allow list: if isOwner(userId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(collectionId)
+        && isOwner(userId)
+        && isValidCollection(incoming(), userId, collectionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(collectionId)
+        && isOwner(userId)
+        && isValidCollection(incoming(), userId, collectionId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['entryIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'entryIds', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(collectionId);
+    }
+
+    // User Attack Playbooks
+    match /users/{userId}/playbooks/{playbookId} {
+      allow get: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(playbookId);
+      allow list: if isOwner(userId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(playbookId)
+        && isOwner(userId)
+        && isValidPlaybook(incoming(), userId, playbookId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(playbookId)
+        && isOwner(userId)
+        && isValidPlaybook(incoming(), userId, playbookId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['steps', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'steps', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(playbookId);
+    }
+  }
+}

@@ -1,8 +1,27 @@
-import React, { useState } from 'react';
-import { X, Sparkles, AlertCircle, CheckCircle2, Terminal, Plus, Trash2, Key, Info } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  X,
+  Sparkles,
+  AlertCircle,
+  CheckCircle2,
+  Terminal,
+  Plus,
+  Trash2,
+  Key,
+  Info,
+  ShieldAlert,
+  Eye,
+  EyeOff,
+  Check,
+} from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { AiParsedResult, CyberEntry, OpenRouterConfig } from '../types/cyber';
-import { parseWithOpenRouter, parseLocallyWithHeuristics, POPULAR_OPENROUTER_MODELS } from '../services/openrouter';
-import { CATEGORY_LABELS } from '../data/initialData';
+import {
+  parseWithOpenRouter,
+  parseLocallyWithHeuristics,
+  POPULAR_OPENROUTER_MODELS,
+} from '../services/openrouter';
+import { detectSensitiveItems, applyRedaction, RedactionItem } from '../utils/redact';
 
 interface AiIngestModalProps {
   isOpen: boolean;
@@ -14,29 +33,29 @@ interface AiIngestModalProps {
 
 const SAMPLE_NOTES = [
   {
-    label: 'ملاحظة Nmap مع سكربتات',
+    label: 'Nmap + NSE Scripts',
     text: `اليوم جربت فحص خادم ويب جديد عبر Nmap
 nmap -p 80,443,8080 -sV -sC --script http-enum,http-vuln* -T4 10.10.11.50 -oN web_recon.txt
 استخرج لي مسارات حساسة وثغرة CVE-2021-41773 في أباتشي.
-يجب الانتباه لمسار cgi-bin واستغلاله لتنفيذ أوامر RCE.`
+يجب الانتباه لمسار cgi-bin واستغلاله لتنفيذ أوامر RCE.`,
   },
   {
-    label: 'هجوم هيدرا SSH Brute Force',
+    label: 'Hydra SSH Brute Force',
     text: `أمر تخمين كلمات مرور SSH باستخدام Hydra
 hydra -l root -P /usr/share/wordlists/rockyou.txt ssh://10.10.11.120 -t 4 -vV
 المتطلبات: منفذ SSH مفتوح (22)
 ملاحظة: تجنب زيادة عدد الـ threads (-t) عن 4 لتجنب حظر الـ IP عبر fail2ban
-طريقة التصدي: تفعيل المفاتيح العامة وتعطيل PasswordAuthentication في sshd_config`
+طريقة التصدي: تفعيل المفاتيح العامة وتعطيل PasswordAuthentication في sshd_config`,
   },
   {
-    label: 'تصعيد صلاحيات عبر Sudoers',
+    label: 'Sudoers PrivEsc',
     text: `فحص صلاحيات sudo في لينكس
 sudo -l
 وجدت أمر NOPASSWD لـ /usr/bin/find
 طريقة الاستغلال عبر GTFOBins:
 sudo find . -exec /bin/sh \\; -quit
-حصلت على صلاحيات root فوراً لأن find يعمل كـ root ويفتح قذيفة.`
-  }
+حصلت على صلاحيات root فوراً لأن find يعمل كـ root ويفتح قذيفة.`,
+  },
 ];
 
 export const AiIngestModal: React.FC<AiIngestModalProps> = ({
@@ -46,6 +65,9 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
   config,
   onUpdateConfig,
 }) => {
+  const { t, i18n } = useTranslation();
+  const dir = i18n.dir();
+
   const [rawText, setRawText] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState(config.apiKey || '');
   const [selectedModel, setSelectedModel] = useState(config.model || 'deepseek/deepseek-chat');
@@ -55,37 +77,105 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [parsedResult, setParsedResult] = useState<AiParsedResult | null>(null);
 
+  const [redactionItems, setRedactionItems] = useState<RedactionItem[]>([]);
+  const [showRedactionWarning, setShowRedactionWarning] = useState(false);
+
+  const modalRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      previousFocusRef.current = document.activeElement as HTMLElement | null;
+      setApiKeyInput(config.apiKey || '');
+      setSelectedModel(config.model || 'deepseek/deepseek-chat');
+      setUseLocalFallback(!config.apiKey);
+      setErrorMessage(null);
+      setShowRedactionWarning(false);
+    } else if (previousFocusRef.current) {
+      previousFocusRef.current.focus();
+    }
+  }, [isOpen, config]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+
+      if (e.key === 'Tab' && modalRef.current) {
+        const focusable = modalRef.current.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        );
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
-  const handleAnalyze = async () => {
+  const handleStartAnalysis = () => {
     if (!rawText.trim()) {
-      setErrorMessage('يرجى إدخال ملاحظات أو أوامر أو نص أمني للتحليل.');
+      setErrorMessage(t('aiIngest.notesRequiredError'));
       return;
     }
 
+    setErrorMessage(null);
+
+    if (!useLocalFallback && apiKeyInput.trim()) {
+      const detected = detectSensitiveItems(rawText);
+      if (detected.length > 0 && !showRedactionWarning) {
+        setRedactionItems(detected);
+        setShowRedactionWarning(true);
+        return;
+      }
+    }
+
+    executeAnalysis();
+  };
+
+  const executeAnalysis = async () => {
     setIsLoading(true);
     setErrorMessage(null);
+    setShowRedactionWarning(false);
 
     try {
       if (useLocalFallback || !apiKeyInput.trim()) {
-        // Run heuristic parser
         const result = parseLocallyWithHeuristics(rawText);
         setParsedResult(result);
       } else {
-        // Run OpenRouter API
         const activeConfig: OpenRouterConfig = {
           apiKey: apiKeyInput.trim(),
           model: selectedModel,
+          sessionOnly: config.sessionOnly,
         };
         onUpdateConfig(activeConfig);
-        const result = await parseWithOpenRouter(rawText, activeConfig);
+
+        const payloadText =
+          redactionItems.length > 0 ? applyRedaction(rawText, redactionItems) : rawText;
+
+        const result = await parseWithOpenRouter(payloadText, activeConfig);
         setParsedResult(result);
       }
     } catch (err: unknown) {
       console.error(err);
-      const msg = err instanceof Error ? err.message : 'حدث خطأ أثناء معالجة البيانات';
+      const msg = err instanceof Error ? err.message : t('aiIngest.processingError');
       setErrorMessage(msg);
-      // Offer local fallback if remote failed
       if (!useLocalFallback) {
         const fallback = parseLocallyWithHeuristics(rawText);
         setParsedResult(fallback);
@@ -93,6 +183,12 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleToggleRedaction = (id: string) => {
+    setRedactionItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, isRedacted: !item.isRedacted } : item))
+    );
   };
 
   const handleSaveToDatabase = () => {
@@ -118,11 +214,17 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
       tags: parsedResult.tags,
       cveOrRef: parsedResult.cveOrRef,
       mitreId: parsedResult.mitreId,
+      mitreIds: parsedResult.mitreIds,
       mitigation: parsedResult.mitigation,
+      detection: parsedResult.detection,
+      sources: parsedResult.sources,
+      lastVerified: parsedResult.lastVerified || new Date().toISOString().slice(0, 10),
+      verificationStatus: parsedResult.verificationStatus || 'draft',
       notes: parsedResult.notes,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       isCustom: true,
+      verified: parsedResult.verified !== undefined ? parsedResult.verified : true,
     };
 
     onSaveEntry(newEntry);
@@ -130,56 +232,72 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-800 rounded-xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ai-ingest-title"
+      dir={dir}
+    >
+      <div
+        ref={modalRef}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden my-auto"
+      >
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 shrink-0">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white">إدخال وتحليل البيانات اليومية بالذكاء الاصطناعي</h2>
-              <p className="text-xs text-slate-400">
-                الصق ملاحظاتك الخام أو أوامر اليوم، وسيقوم محرك OpenRouter بتصنيفها وهيكلتها ووضعها في مكانها المناسب
+              <h2 id="ai-ingest-title" className="text-base md:text-lg font-bold text-slate-900 dark:text-white">
+                {t('nav.aiIngest')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {t('aiIngest.subtitle')}
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
+            aria-label={t('common.close')}
+            className="p-1.5 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1">
-          {/* API Key & Engine Config Accordion */}
-          <div className="p-3.5 bg-slate-950/60 rounded-lg border border-slate-800/80 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs text-slate-300">
-                <Key className="w-4 h-4 text-emerald-400" />
-                <span className="font-medium">محرك الذكاء الاصطناعي:</span>
-                <span className="font-mono text-emerald-400">
-                  {useLocalFallback ? 'المصنف الذكي المدمج (Offline)' : selectedModel}
+        <div className="p-6 overflow-y-auto space-y-5 flex-1 text-xs md:text-sm">
+          {/* API Key & Engine Config */}
+          <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 rounded-lg border border-slate-200 dark:border-slate-800/80 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                <Key className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span className="font-medium">{t('aiIngest.engineLabel')}</span>
+                <span className="font-mono text-emerald-600 dark:text-emerald-400" dir="ltr">
+                  {useLocalFallback ? t('aiIngest.offlineEngine') : selectedModel}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowKeyField(!showKeyField)}
-                className="text-xs text-emerald-400 hover:underline"
+                className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline"
               >
-                {showKeyField ? 'إخفاء الإعدادات' : 'تعديل مفتاح OpenRouter / النموذج'}
+                {showKeyField ? t('aiIngest.hideSettings') : t('aiIngest.editKeyModel')}
               </button>
             </div>
 
             {showKeyField && (
-              <div className="pt-2 border-t border-slate-800/60 space-y-3 text-xs">
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800/60 space-y-3 text-xs">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-300 mb-1">
-                      مفتاح OpenRouter API Key:
+                    <label className="block text-slate-700 dark:text-slate-300 mb-1">
+                      OpenRouter API Key:
                     </label>
                     <input
                       type="password"
@@ -189,18 +307,20 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
                         if (e.target.value.trim()) setUseLocalFallback(false);
                       }}
                       placeholder="sk-or-v1-..."
-                      className="w-full bg-slate-900 border border-slate-700 rounded-md px-3 py-1.5 text-slate-200 font-mono focus:outline-none focus:border-emerald-500"
+                      dir="ltr"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-1.5 text-slate-900 dark:text-slate-200 font-mono focus:outline-none focus:border-emerald-500"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-slate-300 mb-1">
-                      النموذج (OpenRouter Model):
+                    <label className="block text-slate-700 dark:text-slate-300 mb-1">
+                      OpenRouter Model:
                     </label>
                     <select
                       value={selectedModel}
                       onChange={(e) => setSelectedModel(e.target.value)}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-md px-3 py-1.5 text-slate-200 focus:outline-none focus:border-emerald-500"
+                      dir="ltr"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-1.5 text-slate-900 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
                     >
                       {POPULAR_OPENROUTER_MODELS.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -217,10 +337,10 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
                     id="localFallbackCheck"
                     checked={useLocalFallback}
                     onChange={(e) => setUseLocalFallback(e.target.checked)}
-                    className="rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-emerald-500"
+                    className="rounded bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-emerald-500 focus:ring-emerald-500"
                   />
-                  <label htmlFor="localFallbackCheck" className="text-slate-400 cursor-pointer">
-                    استخدام المصنف الذكي المدمج بدون مفتاح OpenRouter (سريع ولا يتطلب إنترنت أو رصيد)
+                  <label htmlFor="localFallbackCheck" className="text-slate-600 dark:text-slate-400 cursor-pointer">
+                    {t('aiIngest.useOfflineLabel')}
                   </label>
                 </div>
               </div>
@@ -229,19 +349,25 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
 
           {/* Quick Samples */}
           <div>
-            <div className="flex items-center justify-between mb-2">
-              <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                <Terminal className="w-4 h-4 text-emerald-400" />
-                <span>ملاحظاتك وأوامر اليوم:</span>
+            <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <Terminal className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>{t('aiIngest.notesLabel')}</span>
               </label>
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-400">أمثلة سريعة للتجربة:</span>
+              <div className="flex items-center gap-2 text-xs flex-wrap">
+                <span className="text-slate-500 dark:text-slate-400">
+                  {t('aiIngest.quickSamples')}
+                </span>
                 {SAMPLE_NOTES.map((sample, idx) => (
                   <button
                     key={idx}
                     type="button"
-                    onClick={() => setRawText(sample.text)}
-                    className="text-emerald-400 hover:text-emerald-300 underline text-xs"
+                    onClick={() => {
+                      setRawText(sample.text);
+                      setShowRedactionWarning(false);
+                    }}
+                    className="text-emerald-600 dark:text-emerald-400 hover:underline text-xs font-mono"
+                    dir="ltr"
                   >
                     {sample.label}
                   </button>
@@ -251,30 +377,113 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
             <textarea
               rows={6}
               value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
-              placeholder="اكتب أو الصق هنا أي أوامر قمت بتجربتها، أو مخرجات من التيرمنال، أو مقالات وشروحات، وسيقوم الذكاء الاصطناعي باستخراج: اسم الأداة، والتصنيف الأمني، والأوامر، وشرح السويتشات، ومرحلة الهجوم، وطرق الحماية..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3.5 text-slate-200 font-mono text-xs md:text-sm focus:outline-none focus:border-emerald-500 transition-colors leading-relaxed"
+              onChange={(e) => {
+                setRawText(e.target.value);
+                setShowRedactionWarning(false);
+              }}
+              dir="ltr"
+              placeholder="Enter terminal commands, raw notes, or exploit writeups here..."
+              className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3.5 text-slate-200 font-mono text-xs md:text-sm focus:outline-none focus:border-emerald-500 transition-colors leading-relaxed text-start"
             />
           </div>
 
-          {/* Action Button */}
-          <div className="flex items-center justify-between">
-            <button
-              onClick={handleAnalyze}
-              disabled={isLoading || !rawText.trim()}
-              className="px-5 py-2.5 rounded-lg text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 transition-all flex items-center gap-2 shadow-sm"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>{isLoading ? 'جاري التحليل والتصنيف بواسطة الذكاء الاصطناعي...' : 'تحليل وتصنيف وهيكلة البيانات الآن'}</span>
-            </button>
-            <span className="text-xs text-slate-400">
-              {useLocalFallback ? 'الوضع: تصنيف خبير محلي' : `الوضع: OpenRouter API (${selectedModel})`}
-            </span>
-          </div>
+          {/* Privacy & Redaction Warning Panel */}
+          {showRedactionWarning && redactionItems.length > 0 && (
+            <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/80 rounded-xl space-y-3 text-xs">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="font-bold text-amber-800 dark:text-amber-300 text-xs md:text-sm">
+                    {t('aiIngest.privacyTitle')}
+                  </h4>
+                  <p className="text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    {t('aiIngest.privacyDesc')}
+                  </p>
+                </div>
+              </div>
 
-          {/* Error Message */}
+              <div className="space-y-2 pt-1">
+                {redactionItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between p-2.5 bg-slate-950 rounded-lg border border-slate-800 font-mono"
+                    dir="ltr"
+                  >
+                    <div className="flex items-center gap-2 truncate max-w-[70%]">
+                      <span className="text-slate-400 text-xs">[{item.typeLabel}]</span>
+                      <span className={item.isRedacted ? 'line-through text-red-400' : 'text-slate-200'}>
+                        {item.originalValue}
+                      </span>
+                      {item.isRedacted && (
+                        <span className="text-emerald-400 text-xs font-bold">
+                          &rarr; {item.redactedPlaceholder}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleRedaction(item.id)}
+                      className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                        item.isRedacted
+                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {item.isRedacted ? (
+                        <>
+                          <EyeOff className="w-3.5 h-3.5" />
+                          <span>{t('aiIngest.redactedStatus')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{t('aiIngest.sendRawStatus')}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-amber-200 dark:border-amber-900/60 flex-wrap gap-2">
+                <span className="text-slate-600 dark:text-slate-400 text-xs">
+                  {t('aiIngest.neverLeavesBrowser')}
+                </span>
+                <button
+                  type="button"
+                  onClick={executeAnalysis}
+                  className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg transition-colors flex items-center gap-1.5 shadow-sm"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{t('aiIngest.continueAnalyze')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Action Button */}
+          {!showRedactionWarning && (
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleStartAnalysis}
+                disabled={isLoading || !rawText.trim()}
+                className="px-5 py-2.5 rounded-lg text-xs md:text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 transition-all flex items-center gap-2 shadow-sm"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>
+                  {isLoading ? t('aiIngest.analyzing') : t('aiIngest.analyzeNow')}
+                </span>
+              </button>
+              <span className="text-xs text-slate-500 dark:text-slate-400" dir="ltr">
+                {useLocalFallback ? 'Mode: Offline Heuristic' : `Mode: OpenRouter (${selectedModel})`}
+              </span>
+            </div>
+          )}
+
           {errorMessage && (
-            <div className="p-3 bg-red-950/40 border border-red-800/80 rounded-lg text-red-300 text-xs flex items-center gap-2">
+            <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/80 rounded-lg text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMessage}</span>
             </div>
@@ -282,58 +491,81 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
 
           {/* AI Result Card Preview & Edit */}
           {parsedResult && (
-            <div className="border border-emerald-500/40 bg-slate-950/80 rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="border border-emerald-500/40 bg-slate-50 dark:bg-slate-950/80 rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3 flex-wrap gap-2">
                 <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                  <h3 className="text-base font-bold text-white">معاينة التوثيق المهيكل جاهزاً للحفظ</h3>
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                  <h3 className="text-sm md:text-base font-bold text-slate-900 dark:text-white">
+                    {t('aiIngest.previewTitle')}
+                  </h3>
+                  {parsedResult.verified === false && (
+                    <span className="px-2 py-0.5 rounded text-xs bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-medium">
+                      {t('card.unreviewed')}
+                    </span>
+                  )}
                 </div>
-                <div className="flex items-center gap-2 text-xs text-slate-400">
-                  <span>الأداة: <strong className="text-emerald-400">{parsedResult.tool}</strong></span>
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span>
+                    <strong className="text-emerald-600 dark:text-emerald-400 font-mono" dir="ltr">
+                      {parsedResult.tool}
+                    </strong>
+                  </span>
                   <span>·</span>
-                  <span>التصنيف: <strong className="text-cyan-400">{CATEGORY_LABELS[parsedResult.category]?.ar || parsedResult.category}</strong></span>
+                  <span>
+                    <strong className="text-cyan-600 dark:text-cyan-400">
+                      {t(`categories.${parsedResult.category}`, { defaultValue: parsedResult.category })}
+                    </strong>
+                  </span>
                   <span>·</span>
-                  <span>المرحلة: <strong className="text-purple-400">{parsedResult.phase}</strong></span>
+                  <span>
+                    <strong className="text-purple-600 dark:text-purple-400" dir="ltr">
+                      {parsedResult.phase}
+                    </strong>
+                  </span>
                 </div>
               </div>
 
-              {/* Editable Fields */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                 <div>
-                  <label className="text-slate-400 block mb-1">العنوان بالعربية:</label>
+                  <label className="text-slate-600 dark:text-slate-400 block mb-1">
+                    {t('aiIngest.titleArLabel')}
+                  </label>
                   <input
                     type="text"
                     value={parsedResult.title}
                     onChange={(e) => setParsedResult({ ...parsedResult, title: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-200 text-xs font-semibold"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded p-2 text-slate-900 dark:text-slate-200 text-xs font-semibold"
                   />
                 </div>
                 <div>
-                  <label className="text-slate-400 block mb-1">العنوان بالإنجليزية (English Title):</label>
+                  <label className="text-slate-600 dark:text-slate-400 block mb-1">English Title:</label>
                   <input
                     type="text"
                     value={parsedResult.titleEn || ''}
                     onChange={(e) => setParsedResult({ ...parsedResult, titleEn: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-200 text-xs font-mono"
+                    dir="ltr"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded p-2 text-slate-900 dark:text-slate-200 text-xs font-mono text-start"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-slate-400 block mb-1 text-xs">الشرح والمنهجية:</label>
+                <label className="text-slate-600 dark:text-slate-400 block mb-1 text-xs">
+                  {t('detail.methodology')}
+                </label>
                 <textarea
                   rows={2}
                   value={parsedResult.description}
                   onChange={(e) => setParsedResult({ ...parsedResult, description: e.target.value })}
-                  className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-200 text-xs"
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded p-2 text-slate-900 dark:text-slate-200 text-xs leading-relaxed"
                 />
               </div>
 
               {/* Commands List */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-300">
-                    الأوامر المستخرجة ({parsedResult.commands.length}):
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    {t('detail.commands')} ({parsedResult.commands.length}):
                   </label>
                   <button
                     type="button"
@@ -342,19 +574,22 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
                         ...parsedResult,
                         commands: [
                           ...parsedResult.commands,
-                          { command: '', description: 'أمر جديد', flagsExplanation: '' },
+                          { command: '', description: t('aiIngest.newCmdLabel'), flagsExplanation: '' },
                         ],
                       })
                     }
-                    className="text-xs text-emerald-400 hover:underline flex items-center gap-1"
+                    className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>إضافة أمر</span>
+                    <span>{t('common.add')}</span>
                   </button>
                 </div>
 
                 {parsedResult.commands.map((cmd, idx) => (
-                  <div key={idx} className="p-3 bg-slate-900/90 rounded border border-slate-800 space-y-2 text-xs">
+                  <div
+                    key={idx}
+                    className="p-3 bg-white dark:bg-slate-900/90 rounded border border-slate-200 dark:border-slate-800 space-y-2 text-xs"
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <input
                         type="text"
@@ -364,8 +599,9 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
                           updated[idx].command = e.target.value;
                           setParsedResult({ ...parsedResult, commands: updated });
                         }}
-                        className="flex-1 bg-slate-950 font-mono text-emerald-300 border border-slate-700 rounded px-2.5 py-1 text-xs"
-                        placeholder="الأمر هنا..."
+                        dir="ltr"
+                        className="flex-1 bg-slate-950 font-mono text-emerald-300 border border-slate-700 rounded px-2.5 py-1 text-xs text-start"
+                        placeholder="Command..."
                       />
                       {parsedResult.commands.length > 1 && (
                         <button
@@ -374,7 +610,8 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
                             const updated = parsedResult.commands.filter((_, i) => i !== idx);
                             setParsedResult({ ...parsedResult, commands: updated });
                           }}
-                          className="text-red-400 hover:text-red-300 p-1"
+                          aria-label={t('common.delete')}
+                          className="text-red-500 hover:text-red-400 p-1"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -389,8 +626,8 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
                           updated[idx].description = e.target.value;
                           setParsedResult({ ...parsedResult, commands: updated });
                         }}
-                        className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-300 text-xs"
-                        placeholder="وصف الأمر..."
+                        className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-slate-300 text-xs"
+                        placeholder={t('aiIngest.cmdDescPlaceholder')}
                       />
                       <input
                         type="text"
@@ -400,55 +637,55 @@ export const AiIngestModal: React.FC<AiIngestModalProps> = ({
                           updated[idx].flagsExplanation = e.target.value;
                           setParsedResult({ ...parsedResult, commands: updated });
                         }}
-                        className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-slate-400 text-xs"
-                        placeholder="شرح الخيارات (Flags)..."
+                        className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-slate-700 dark:text-slate-400 text-xs"
+                        placeholder={t('aiIngest.flagsPlaceholder')}
                       />
                     </div>
                   </div>
                 ))}
               </div>
 
-              {/* Tags and Metadata */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                 <div>
-                  <label className="text-slate-400 block mb-1">طريقة الحماية والتصدي (Mitigation):</label>
+                  <label className="text-slate-600 dark:text-slate-400 block mb-1">
+                    {t('detail.mitigation')}
+                  </label>
                   <input
                     type="text"
                     value={parsedResult.mitigation || ''}
                     onChange={(e) => setParsedResult({ ...parsedResult, mitigation: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-200 text-xs"
-                    placeholder="إجراءات الحماية لكشف أو منع الهجوم..."
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded p-2 text-slate-900 dark:text-slate-200 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="text-slate-400 block mb-1">الوسوم (مفصولة بفاصلة):</label>
+                  <label className="text-slate-600 dark:text-slate-400 block mb-1">{t('detail.tags')}</label>
                   <input
                     type="text"
                     value={parsedResult.tags.join(', ')}
                     onChange={(e) =>
                       setParsedResult({
                         ...parsedResult,
-                        tags: e.target.value.split(',').map((t) => t.trim()).filter(Boolean),
+                        tags: e.target.value.split(',').map((tag) => tag.trim()).filter(Boolean),
                       })
                     }
-                    className="w-full bg-slate-900 border border-slate-700 rounded p-2 text-slate-200 text-xs font-mono"
+                    dir="ltr"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded p-2 text-slate-900 dark:text-slate-200 text-xs font-mono text-start"
                   />
                 </div>
               </div>
 
-              {/* Final Confirm Button */}
-              <div className="pt-3 border-t border-slate-800 flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs text-slate-400">
-                  <Info className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>سيتم حفظ هذا السجل في قاعدة بيانات منصتك وإتاحته فوراً في البحث والتصنيفات.</span>
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <Info className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
+                  <span>{t('aiIngest.localSaveHint')}</span>
                 </div>
                 <button
                   type="button"
                   onClick={handleSaveToDatabase}
-                  className="px-5 py-2 rounded-lg text-xs md:text-sm font-bold bg-emerald-400 hover:bg-emerald-300 text-slate-950 transition-colors flex items-center gap-2 shadow-lg"
+                  className="px-5 py-2 rounded-lg text-xs md:text-sm font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors flex items-center gap-2 shadow-lg"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>اعتماد وحفظ في قاعدة البيانات</span>
+                  <span>{t('aiIngest.approveAndSave')}</span>
                 </button>
               </div>
             </div>

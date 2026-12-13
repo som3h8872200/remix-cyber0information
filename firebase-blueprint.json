@@ -1,0 +1,413 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private authenticated user account profile isolated for PII protection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 256
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "WorkspaceState": {
+      "title": "WorkspaceState",
+      "description": "User workspace preferences including active lab profile ID, favorite entry IDs, and hidden built-in entry IDs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "activeProfileId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "favorites": {
+          "type": "array",
+          "description": "Bounded list of favorite entry IDs (max 500)."
+        },
+        "deletedBuiltinIds": {
+          "type": "array",
+          "description": "Bounded list of hidden built-in entry IDs (max 200)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "activeProfileId", "favorites", "deletedBuiltinIds", "createdAt", "updatedAt"]
+    },
+    "CyberEntryDoc": {
+      "title": "CyberEntryDoc",
+      "description": "User-created, customized, or cloned offensive cybersecurity technique entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "titleEn": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "recon",
+            "web",
+            "network",
+            "active_directory",
+            "priv_esc",
+            "password_cracking",
+            "post_exploit",
+            "reverse_engineering",
+            "cve_exploit"
+          ],
+          "maxLength": 40
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "Reconnaissance",
+            "Resource Development",
+            "Initial Access",
+            "Execution",
+            "Persistence",
+            "Privilege Escalation",
+            "Defense Evasion",
+            "Credential Access",
+            "Discovery",
+            "Lateral Movement",
+            "Collection",
+            "Command and Control",
+            "Exfiltration",
+            "Impact"
+          ],
+          "maxLength": 40
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["Beginner", "Intermediate", "Advanced", "Expert"],
+          "maxLength": 20
+        },
+        "targetOS": {
+          "type": "string",
+          "enum": ["Linux", "Windows", "Cross-Platform", "Web", "Network", "Cloud"],
+          "maxLength": 30
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "commands": {
+          "type": "array",
+          "description": "Executable commands list (max 50 items)."
+        },
+        "prerequisites": {
+          "type": "array",
+          "description": "Prerequisites list (max 30 items)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Searchable tags list (max 30 items)."
+        },
+        "cveOrRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "mitreId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "mitreIds": {
+          "type": "array",
+          "description": "MITRE ATT&CK technique IDs (max 20 items)."
+        },
+        "mitigation": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "detection": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "sources": {
+          "type": "array",
+          "description": "Reference URLs (max 20 items)."
+        },
+        "lastVerified": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["draft", "reviewed", "official"],
+          "maxLength": 20
+        },
+        "isCustom": {
+          "type": "boolean"
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "title",
+        "category",
+        "phase",
+        "tool",
+        "difficulty",
+        "targetOS",
+        "description",
+        "commands",
+        "tags",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LabProfileDoc": {
+      "title": "LabProfileDoc",
+      "description": "Named penetration testing lab target/attacker variable profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "targetIp": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "targetDomain": {
+          "type": "string",
+          "maxLength": 253
+        },
+        "targetPort": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "attackerIp": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "attackerPort": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "wordlistPath": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "targetIp",
+        "targetDomain",
+        "targetPort",
+        "attackerIp",
+        "attackerPort",
+        "wordlistPath",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserCollectionDoc": {
+      "title": "UserCollectionDoc",
+      "description": "Named user engagement collection referencing CyberEntry IDs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "entryIds": {
+          "type": "array",
+          "description": "Bounded list of entry IDs in this collection (max 500)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "name", "entryIds", "createdAt", "updatedAt"]
+    },
+    "PlaybookDoc": {
+      "title": "PlaybookDoc",
+      "description": "Sequential offensive security playbook with ordered steps and progress notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "steps": {
+          "type": "array",
+          "description": "Ordered playbook steps (max 100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "title", "steps", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/account": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Isolated private user account PII document accessible only to the verified owner."
+    },
+    "/users/{userId}/workspace/state": {
+      "schema": { "$ref": "#/entities/WorkspaceState" },
+      "description": "User workspace preferences, favorites list, active lab profile ID, and deleted built-in IDs."
+    },
+    "/users/{userId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/CyberEntryDoc" },
+      "description": "User-owned offensive security entries synced across devices."
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/LabProfileDoc" },
+      "description": "User-owned penetration testing lab variable profiles."
+    },
+    "/users/{userId}/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/UserCollectionDoc" },
+      "description": "User-owned named collections grouping techniques."
+    },
+    "/users/{userId}/playbooks/{playbookId}": {
+      "schema": { "$ref": "#/entities/PlaybookDoc" },
+      "description": "User-owned sequential attack playbooks."
+    }
+  }
+}

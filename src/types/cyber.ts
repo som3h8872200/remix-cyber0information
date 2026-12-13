@@ -11,6 +11,7 @@ export type AttackCategory =
 
 export type MitrePhase =
   | 'Reconnaissance'
+  | 'Resource Development'
   | 'Initial Access'
   | 'Execution'
   | 'Persistence'
@@ -20,11 +21,17 @@ export type MitrePhase =
   | 'Discovery'
   | 'Lateral Movement'
   | 'Collection'
-  | 'Exfiltration';
+  | 'Command and Control'
+  | 'Exfiltration'
+  | 'Impact';
 
 export type DifficultyLevel = 'Beginner' | 'Intermediate' | 'Advanced' | 'Expert';
 
 export type TargetOS = 'Linux' | 'Windows' | 'Cross-Platform' | 'Web' | 'Network' | 'Cloud';
+
+export type VerificationStatus = 'draft' | 'reviewed' | 'official';
+
+export type ThemeMode = 'system' | 'dark' | 'light';
 
 export interface CommandItem {
   id: string;
@@ -49,11 +56,17 @@ export interface CyberEntry {
   tags: string[];
   cveOrRef?: string;
   mitreId?: string;
+  mitreIds?: string[];
   mitigation?: string;
+  detection?: string;
   notes?: string;
+  sources?: string[];
+  lastVerified?: string;
+  verificationStatus?: VerificationStatus;
   createdAt: string;
   updatedAt: string;
   isCustom?: boolean;
+  verified?: boolean;
 }
 
 export interface OpenRouterConfig {
@@ -61,6 +74,7 @@ export interface OpenRouterConfig {
   model: string;
   siteUrl?: string;
   siteName?: string;
+  sessionOnly?: boolean;
 }
 
 export interface AiParsedResult {
@@ -82,6 +96,48 @@ export interface AiParsedResult {
   tags: string[];
   cveOrRef?: string;
   mitreId?: string;
+  mitreIds?: string[];
   mitigation?: string;
+  detection?: string;
   notes?: string;
+  sources?: string[];
+  lastVerified?: string;
+  verificationStatus?: VerificationStatus;
+  verified?: boolean;
+}
+
+export interface LabProfile {
+  id: string;
+  name: string;
+  targetIp: string;
+  targetDomain: string;
+  targetPort: string;
+  attackerIp: string;
+  attackerPort: string;
+  wordlistPath: string;
+}
+
+export interface UserCollection {
+  id: string;
+  name: string;
+  description?: string;
+  entryIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlaybookStep {
+  id: string;
+  entryId: string;
+  note?: string;
+  completed?: boolean;
+}
+
+export interface Playbook {
+  id: string;
+  title: string;
+  description?: string;
+  steps: PlaybookStep[];
+  createdAt: string;
+  updatedAt: string;
 }
